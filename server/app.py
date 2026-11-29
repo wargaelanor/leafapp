@@ -32,7 +32,10 @@ ADMIN_USER = os.environ.get("LEAF_ADMIN_USER", "admin")
 ADMIN_PASSWORD = os.environ.get("LEAF_ADMIN_PASSWORD", "")
 POLL_S = int(os.environ.get("LEAF_POLL_S", "10"))
 SESSION_DAYS = 30
-ONLINE_WINDOW_S = 45
+# The board sends a short ping every 60 s; a full sync refreshes last_seen
+# more often when the link is healthy. 45 s marked a healthy 60 s heartbeat
+# as offline, so keep enough grace for one normal ping plus jitter.
+ONLINE_WINDOW_S = 90
 
 # Публичный адрес этого сервера (для ссылок на прошивки и APK).
 SERVER_BASE = os.environ.get("LEAF_SERVER_BASE", "https://leaf.wargaelanor.keenetic.link")
@@ -712,7 +715,7 @@ def note_device_contact(c: sqlite3.Connection, dev: sqlite3.Row, endpoint: str,
 
 
 def log_offline_transitions(c: sqlite3.Connection) -> None:
-    """Log one device_offline event per gap, using the same 45 s threshold."""
+    """Log one device_offline event per gap, using ONLINE_WINDOW_S."""
     rows = c.execute(
         "SELECT id,last_seen,last_link,last_rssi,fw FROM devices "
         "WHERE status='active' AND last_seen>0"

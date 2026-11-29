@@ -147,6 +147,14 @@ class ApiContractTests(unittest.TestCase):
             self.assertGreaterEqual(payload["gap_s"], app.ONLINE_WINDOW_S)
             self.assertEqual(payload["endpoint"], "ping")
 
+            # A normal 60 s ping interval must not be reported as an outage.
+            c.execute("UPDATE devices SET last_seen=? WHERE id=?", (t - 60, did))
+            app.log_offline_transitions(c)
+            count = c.execute(
+                "SELECT COUNT(*) FROM events WHERE device_id=? AND kind='device_offline'", (did,)
+            ).fetchone()[0]
+            self.assertEqual(count, 0)
+
             c.execute("UPDATE devices SET last_seen=?, last_link=?, last_rssi=? WHERE id=?",
                       (t - 120, "wifi", -46, did))
             app.log_offline_transitions(c)
