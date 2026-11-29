@@ -221,7 +221,8 @@ static void tlsNoteSuccess(bool usedVerification) {
 // lwIP отдаёт по имени только один A-адрес, а у Keenetic DyDNS их два: релей
 // (отвечает API) и домашний роутер (на :443 отдаёт 410 Gone). Поэтому спрашиваем
 // DNS сами и получаем полный список.
-static int dnsQueryA(const String& host, IPAddress out[], int maxN) {
+static int dnsQueryA(const String& host, IPAddress out[], int maxN,
+                     unsigned long timeoutMs = 1200) {
   IPAddress dnsIp = WiFi.dnsIP(0);
   if ((uint32_t)dnsIp == 0) return 0;
 
@@ -253,7 +254,7 @@ static int dnsQueryA(const String& host, IPAddress out[], int maxN) {
   udp.endPacket();
 
   int n = 0;
-  unsigned long deadline = millis() + 2500;
+  unsigned long deadline = millis() + timeoutMs;
   while (millis() < deadline && n == 0) {
     int sz = udp.parsePacket();
     if (sz < 12) { delay(10); continue; }
@@ -309,7 +310,7 @@ static int resolveAll(const String& host, IPAddress out[], int maxN) {
 }
 
 static int plainByIp(const String& host, const IPAddress& ip, const String& req,
-                     String& response);
+                     String& response, unsigned long timeoutMs = 2500);
 
 // Отметка последнего успешного ответа сервера по Wi-Fi. Драйвер умеет залипнуть
 // в состоянии «connected» без данных: тогда обычная ветка восстановления по
@@ -331,10 +332,11 @@ unsigned long serverWifiIdleMs() {
 }
 
 static int request(const char* method, const String& pathAndQuery, const char* body,
-                   String& response, unsigned long timeoutMs = 8000) {
+                   String& response, unsigned long timeoutMs = 2500, bool quick = false) {
   String host, basePath;
   uint16_t port = 443;
   bool tls = splitUrl(cfgBase, host, port, basePath);
+  const unsigned long attemptMs = quick ? 1200 : timeoutMs;
 
   WiFiClientSecure secure;
   WiFiClient plain;
@@ -343,11 +345,11 @@ static int request(const char* method, const String& pathAndQuery, const char* b
   if (tls) {
     verify = tlsVerifyEnabled();
     tlsConfigure(secure);
-    secure.setTimeout(6000);
-    secure.setHandshakeTimeout(8);
+    secure.setTimeout(quick ? 2000 : 3000);
+    secure.setHandshakeTimeout(quick ? 3 : 4);
     cli = &secure;
   } else {
-    plain.setTimeout(8000);
+    plain.setTimeout(attemptMs);
     cli = &plain;
   }
 
@@ -421,7 +423,7 @@ static int request(const char* method, const String& pathAndQuery, const char* b
     static char rbuf[MAX_RESPONSE_BYTES + 1];
     size_t rlen = 0;
     bool truncated = false;
-    unsigned long deadline = millis() + 6000;
+    unsigned long deadline = millis() + (quick ? 2000 : 3000);
     while (millis() < deadline) {
       while (cli->available()) {
         int ch = cli->read();
@@ -448,6 +450,36 @@ static int request(const char* method, const String& pathAndQuery, const char* b
     return c;
   };
 
+  // Ping is latency-critical: skip the exhaustive address search. One cached
+  // address, at most two DNS answers and a single short TLS attempt keep the
+  // heartbeat well below the server's 45 s offline threshold.
+  if (quick) {
+    int code = -2;
+    if (haveGoodIp) {
+      code = plainByIp(host, goodIp, req, response, attemptMs);
+      if (code > 0 && code != 410) {
+        serverNoteWifiAlive();
+        return code;
+      }
+      haveGoodIp = false;
+    }
+    IPAddress addrs[2];
+    int n = dnsQueryA(host, addrs, 2, 800);
+    for (int i = 0; i < n; i++) {
+      int c2 = plainByIp(host, addrs[i], req, response, attemptMs);
+      if (c2 > 0 && c2 != 410) {
+        goodIp = addrs[i];
+        haveGoodIp = true;
+        if (prefsReady) prefs.putString("srvip", goodIp.toString());
+        serverNoteWifiAlive();
+        return c2;
+      }
+    }
+    code = exchange(false, IPAddress(), nullptr);
+    if (code > 0) serverNoteWifiAlive();
+    return code;
+  }
+
   // Порядок попыток: сначала проверенный адрес, затем полный список из DNS,
   // затем имя. По IP TLS не передаёт SNI и релей закрывает соединение, поэтому
   // по адресу ходим обычным HTTP на серверный plain-порт с заголовком Host —
@@ -457,14 +489,14 @@ static int request(const char* method, const String& pathAndQuery, const char* b
     code = exchange(false, IPAddress(), nullptr);
   } else {
     if (haveGoodIp) {
-      code = plainByIp(host, goodIp, req, response);
+      code = plainByIp(host, goodIp, req, response, attemptMs);
       if (!(code > 0 && code != 410)) haveGoodIp = false;
     }
     if (!haveGoodIp) {
-      IPAddress addrs[4];
-      int n = dnsQueryA(host, addrs, 4);
+      IPAddress addrs[2];
+      int n = dnsQueryA(host, addrs, 2);
       for (int i = 0; i < n; i++) {
-        int c2 = plainByIp(host, addrs[i], req, response);
+        int c2 = plainByIp(host, addrs[i], req, response, attemptMs);
         if (c2 > 0 && c2 != 410) {
           code = c2;
           goodIp = addrs[i];
@@ -500,16 +532,16 @@ static void setStatus(const char* s);  // forward
 // Нужен потому, что TLS по IP теряет SNI и облачный релей закрывает соединение,
 // а по имени половина запросов попадает на домашний роутер с 410 Gone.
 static int plainByIp(const String& host, const IPAddress& ip, const String& req,
-                     String& response) {
+                     String& response, unsigned long timeoutMs) {
   WiFiClient c;
-  c.setTimeout(8000);
+  c.setTimeout(timeoutMs);
   if (c.connect(ip, LEAF_PLAIN_PORT) != 1) { c.stop(); return -2; }
   c.print(req);
   c.flush();
 
   static char prb[2049];
   size_t rlen = 0;
-  unsigned long deadline = millis() + 8000;
+  unsigned long deadline = millis() + timeoutMs;
   while (millis() < deadline) {
     while (c.available()) {
       int ch = c.read();
@@ -569,7 +601,7 @@ static bool modemHttp(int method, const String& path, const char* body,
   return ok;
 }
 
-static bool postJson(const String& path, const char* body, String& resp) {
+static bool postJson(const String& path, const char* body, String& resp, bool quick = false) {
   int code;
   if (WiFi.status() != WL_CONNECTED) {
     if (!modemHttpReady()) return false;
@@ -585,7 +617,7 @@ static bool postJson(const String& path, const char* body, String& resp) {
     }
     return false;
   }
-  code = request("POST", path, body, resp);
+  code = request("POST", path, body, resp, 2500, quick);
   if (code >= 200 && code < 300) return true;
   // WiFi associated but server unresponsive: try modem as fallback.
   if (code < 0 && modemHttpReady()) {
@@ -1183,7 +1215,7 @@ static bool sendPing() {
            WiFi.RSSI(),
            (unsigned long)(millis() / 1000UL));
   String resp;
-  if (!postJson("/api/device/ping", body, resp)) return false;
+  if (!postJson("/api/device/ping", body, resp, true)) return false;
   syncClockFrom(resp);
   return true;
 }
@@ -1761,51 +1793,10 @@ static void serverNetOnce() {
     return;
   }
 
-  static unsigned long lastSyncMs = 0;
-  // По симке экономим трафик: полная синхронизация раз в минуту.
-  unsigned long interval = wifiUp ? ((WiFi.RSSI() < -80) ? 15000UL : 8000UL) : 60000UL;
+  // Heartbeat has absolute priority. Everything below is a single bounded
+  // operation per tick, so a slow sync/history/CAN upload can never push the
+  // next ping past the server's 45 s offline threshold.
   static bool linkOk = false;
-  bool syncOk = false;
-  if (!syncBackoff && now - lastSyncMs >= interval) {
-    lastSyncMs = now;
-    syncOk = syncRequest();
-    linkOk = syncOk;
-    if (syncOk) {
-      lastOkMs = millis();
-      failCount = 0;
-      // накопленные точки телеметрии — пачкой, не чаще раза в минуту
-      static unsigned long lastHistMs = 0;
-      if (histCount > 0 && now - lastHistMs > 60000UL) {
-        lastHistMs = now;
-        uploadHistory();
-      }
-      // CAN-сессии для разбора: по одному куску за цикл.
-      if (canLoggerPendingCount() > 0) uploadCanSession();
-    } else if (failCount < 255 && ++failCount >= 3) {
-      retryAt = now + 30000UL;
-    }
-  }
-
-  // Delivery must not wait for a successful full telemetry sync: a finished
-  // trip is sent as soon as the network task can retry it.
-  static unsigned long lastRecordAttemptMs = 0;
-  if (registered && cfgToken[0] && now - lastRecordAttemptMs >= 5000UL) {
-    lastRecordAttemptMs = now;
-    // Drain a few records per tick instead of one (bounded so a large
-    // backlog cannot starve telemetry for minutes on the slow modem link).
-    for (int n = 0; n < 4 && sendOneRecord(); n++) {}
-  }
-
-  // A clear made while offline is retried until the server confirms it.
-  static unsigned long lastClearRetryMs = 0;
-  if (registered && cfgToken[0] && now - lastClearRetryMs >= 30000UL) {
-    lastClearRetryMs = now;
-    String scope = pendingClearScope();
-    if (scope.length()) serverApiNotifyHistoryClear(scope.c_str());
-  }
-
-  // Раз в минуту (и сразу после неудачной синхронизации) отправляем короткий
-  // ping: сервер обновляет last_seen и версию прошивки.
   static unsigned long lastPingMs = 0;
   bool pingDue = (lastPingMs == 0) || (now - lastPingMs >= 60000UL) ||
                  (!linkOk && (now - lastPingMs >= 20000UL));
@@ -1814,6 +1805,40 @@ static void serverNetOnce() {
       lastPingMs = now;
       lastOkMs = millis();
     }
+  }
+
+  static bool lastSyncOk = false;
+  static unsigned long lastSyncMs = 0;
+  static unsigned long lastHistMs = 0;
+  static unsigned long lastRecordAttemptMs = 0;
+  static unsigned long lastClearRetryMs = 0;
+  // По симке экономим трафик: полная синхронизация раз в минуту.
+  unsigned long interval = wifiUp ? ((WiFi.RSSI() < -80) ? 15000UL : 8000UL) : 60000UL;
+
+  if (!syncBackoff && now - lastSyncMs >= interval) {
+    lastSyncMs = now;
+    lastSyncOk = syncRequest();
+    linkOk = lastSyncOk;
+    if (lastSyncOk) {
+      lastOkMs = millis();
+      failCount = 0;
+    } else if (failCount < 255 && ++failCount >= 3) {
+      retryAt = now + 30000UL;
+    }
+  } else if (lastSyncOk && histCount > 0 && now - lastHistMs > 60000UL) {
+    lastHistMs = now;
+    uploadHistory();
+  } else if (lastSyncOk && canLoggerPendingCount() > 0) {
+    uploadCanSession();
+  } else if (registered && cfgToken[0] && now - lastRecordAttemptMs >= 5000UL) {
+    lastRecordAttemptMs = now;
+    // One record per tick, not four: the ping above already ran, and a large
+    // backlog must not monopolise the single network task.
+    sendOneRecord();
+  } else if (registered && cfgToken[0] && now - lastClearRetryMs >= 30000UL) {
+    lastClearRetryMs = now;
+    String scope = pendingClearScope();
+    if (scope.length()) serverApiNotifyHistoryClear(scope.c_str());
   }
 
   if (configDirty) {
