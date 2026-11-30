@@ -1201,7 +1201,7 @@
       service.insertBefore(r, service.firstChild);
     }
 
-    // Пункт прошивок в app.html включается только на локальном хосте платы;
+    // Пункт прошивок включается только на локальном хосте платы;
     // администратору на сервере он тоже нужен (обновление по воздуху).
     if (userRole === 'admin') {
       const otaRow = $('#more-ota');
@@ -1888,39 +1888,4 @@
   } else {
     init();
   }
-})();
-
-
-/* ---------- переключатель дизайна (добавлено к классической версии) ---------- */
-(function () {
-  try {
-    // Явный переход на /classic делает классический интерфейс сохранённым выбором:
-    // главная больше не уведёт на RADIUS, даже если он выбирался раньше.
-    if (/\/classic(\.html)?$/.test(location.pathname)) {
-      localStorage.setItem('leafdesign', 'classic');
-      localStorage.setItem('leafDesign', 'classic');
-    }
-    const boot = setInterval(() => {
-      const anchor = document.querySelector('.more-item');
-      const box = anchor ? anchor.parentElement : null;
-      if (!box || document.getElementById('design-switch-back')) return;
-      clearInterval(boot);
-      const row = document.createElement('div');
-      row.id = 'design-switch-back';
-      row.setAttribute('data-lc-row', '1');
-      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;' +
-        'padding:16px;margin:0 16px;background:var(--surface);border-bottom:1px solid var(--line);' +
-        'color:var(--text);font-size:15px;cursor:pointer';
-      row.innerHTML = '<div><div>Новый дизайн (бета)</div>' +
-        '<div style="font-size:12px;color:var(--muted);margin-top:2px">RADIUS — машина, веер команд, статистика</div></div>' +
-        '<div style="color:var(--muted);font-size:20px">›</div>';
-      row.addEventListener('click', () => {
-        localStorage.setItem('leafDesign', 'new');
-        location.href = '/radius';
-      });
-      const logout = box.querySelector('[data-lc-logout]');
-      if (logout) box.insertBefore(row, logout); else box.appendChild(row);
-    }, 300);
-    setTimeout(() => clearInterval(boot), 20000);
-  } catch (e) { /* тихо */ }
 })();

@@ -213,17 +213,16 @@ class ApiContractTests(unittest.TestCase):
         self.assertIn(b'id="connBody"', body)
         self.assertIn(b'id="connKind"', body)
         conn.close()
-        for path in ("/classic.js", "/custom.js"):
-            conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
-            conn.request("GET", path)
-            response = conn.getresponse()
-            body = response.read()
-            self.assertEqual(response.status, 200)
-            self.assertIn(b"adm-conn-device", body)
-            self.assertIn(b"device_link_change", body)
-            conn.close()
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+        conn.request("GET", "/classic.js")
+        response = conn.getresponse()
+        body = response.read()
+        self.assertEqual(response.status, 200)
+        self.assertIn(b"adm-conn-device", body)
+        self.assertIn(b"device_link_change", body)
+        conn.close()
 
-    def test_interface_without_design_switch(self):
+    def test_only_classic_interface(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
         conn.request("GET", "/classic")
         response = conn.getresponse()
@@ -239,27 +238,28 @@ class ApiContractTests(unittest.TestCase):
             uid = c.execute("SELECT id FROM users WHERE username='design-user'").fetchone()[0]
             c.execute("INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
                       ("design-cookie", uid, t, t + 600))
-        for path, marker in (("/", b"redesign.css"), ("/radius", b"class=\"beta\""),
-                             ("/radius.html", b"class=\"beta\""),
-                             ("/classic", b"class=\"tabbar\""),
-                             ("/classic.html", b"class=\"tabbar\"")):
+        auth = {"Cookie": "leaf_session=design-cookie"}
+        for path in ("/", "/index.html", "/classic", "/classic.html"):
             conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
-            conn.request("GET", path, headers={"Cookie": "leaf_session=design-cookie"})
+            conn.request("GET", path, headers=auth)
             response = conn.getresponse()
             self.assertEqual(response.status, 200)
             body = response.read()
-            self.assertIn(marker, body)
-            self.assertNotIn("Дизайн интерфейса".encode("utf-8"), body)
+            self.assertIn(b'class="tabbar"', body)
+            self.assertIn(b"/classic.js", body)
+            for gone in (b"redesign.css", b"/radius", b"/new.html", b"leafdesign",
+                         b"leafDesign", b"design-switch-back", b"custom.js"):
+                self.assertNotIn(gone, body)
             conn.close()
 
-        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
-        conn.request("GET", "/", headers={"Cookie": "leaf_session=design-cookie"})
-        response = conn.getresponse()
-        body = response.read()
-        self.assertEqual(response.status, 200)
-        self.assertIn(b"location.replace(target === 'radius' ? '/radius' : '/classic')", body)
-        self.assertIn(b"var target = forced ? forced[1] : ((chosen === 'radius' || chosen === 'new') ? 'radius' : 'classic');", body)
-        conn.close()
+        for path in ("/app.html", "/custom.js", "/new", "/new.html",
+                     "/radius", "/radius.html", "/redesign.css"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+            conn.request("GET", path, headers=auth)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 404, path)
+            response.read()
+            conn.close()
 
     def test_device_sync_hist_session_and_admin(self):
         status, enrolled, _ = self.request("POST", "/api/device/enroll", {

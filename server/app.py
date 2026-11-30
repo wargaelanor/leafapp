@@ -45,7 +45,7 @@ SERVER_BASE = os.environ.get("LEAF_SERVER_BASE", "https://leaf.wargaelanor.keene
 CAN_DIR = os.environ.get("LEAF_CAN_DIR", os.path.join(os.path.dirname(DB_PATH), "can"))
 
 # Ссылка на Android-приложение (release-ассет проекта).
-APP_REV = os.environ.get("LEAF_REV", "sync-newdesign-1")
+APP_REV = os.environ.get("LEAF_REV", "sync-classic-1")
 APP_VERSION = "1.69"  # версия APK, доступная для скачивания
 APP_NOTES = "Трёхсторонняя синхронизация истории: очистка на сервере доходит до платы и приложений, очистка на плате — до сервера; приложение читает историю сервера."
 
@@ -917,18 +917,8 @@ class Api(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 if self.user():
-                    return self.serve_static("app.html")
+                    return self.serve_static("classic.html")
                 return self.serve_static("login.html")
-            if path in ("/new", "/new.html"):
-                # Новый дизайн. Без сессии — на логин, как и /.
-                if self.user():
-                    return self.serve_static("new.html")
-                return self._send(302, b"", "text/plain", {"Location": "/login"})
-            if path in ("/radius", "/radius.html"):
-                # RADIUS (бета): новый основной интерфейс поверх серверного API.
-                if self.user():
-                    return self.serve_static("radius.html")
-                return self._send(302, b"", "text/plain", {"Location": "/login"})
             if path in ("/classic", "/classic.html"):
                 if self.user():
                     return self.serve_static("classic.html")

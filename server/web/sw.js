@@ -1,10 +1,9 @@
 // LeafControl service worker: cache the app shell;
 // always fetch API responses from the network so telemetry stays current.
-const CACHE = 'leaf-v11';
+const CACHE = 'leaf-v12';
 const SHELL = [
   '/',
   '/index.html',
-  '/redesign.css',
   '/manifest.webmanifest',
   '/icon-192.png',
   '/icon-512.png',
