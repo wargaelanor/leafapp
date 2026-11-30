@@ -654,9 +654,19 @@
     try {
       const url = typeof input === 'string' ? input : (input && input.url) || '';
       if (url.indexOf('/api/trips') >= 0 && (!init || !init.method || init.method === 'GET')) {
-        r.clone().json().then(j => { store.trips = Array.isArray(j) ? j : []; }).catch(() => {});
+        r.clone().json().then(j => {
+          const list = Array.isArray(j) ? j.slice() : [];
+          // The list is rendered by start time; keep the lookup table in the
+          // same order, otherwise expanding a row opens a different session.
+          list.sort((a, b) => (Number(b.s) || 0) - (Number(a.s) || 0));
+          store.trips = list;
+        }).catch(() => {});
       } else if (url.indexOf('/api/charges') >= 0 && (!init || !init.method || init.method === 'GET')) {
-        r.clone().json().then(j => { store.charges = Array.isArray(j) ? j : []; }).catch(() => {});
+        r.clone().json().then(j => {
+          const list = Array.isArray(j) ? j.slice() : [];
+          list.sort((a, b) => (Number(b.s) || 0) - (Number(a.s) || 0));
+          store.charges = list;
+        }).catch(() => {});
       }
     } catch (e) { /* не мешаем приложению */ }
     return r;

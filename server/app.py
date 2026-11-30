@@ -290,19 +290,81 @@ def canonical_sessions(rows):
     for i, row in enumerate(rows):
         groups.setdefault(find(i), []).append(row)
 
-    def score(row):
-        start, end = session_bounds(row)
-        dur = int(row["duration_s"] or 0) or max(0, end - start)
-        km = float(row["distance_km"] or 0)
-        return dur + km * 60.0 + (0.0 if is_phone_session(row) else 1800.0)
-
-    out = [max(group, key=score) for group in groups.values()]
-
     def num(value):
         try:
             return float(value or 0)
         except (TypeError, ValueError):
             return 0.0
+
+    def score(row):
+        start, end = session_bounds(row)
+        dur = int(row["duration_s"] or 0) or max(0, end - start)
+        km = num(row.get("distance_km"))
+        value = dur + km * 60.0 + (0.0 if is_phone_session(row) else 1800.0)
+        if row["kind"] == "trip":
+            soc0, soc1 = num(row.get("soc_start")), num(row.get("soc_end"))
+            # A drive consumes charge. A trip record whose SOC rose is either a
+            # stale board fragment or a charge mislabeled as a trip.
+            if soc0 >= 0 and soc1 >= 0 and soc1 > soc0 + 1:
+                value -= 2400.0
+            # The board can keep a trip open across a reboot/offline gap. Its
+            # wall-clock span then becomes hours while the accumulated duration
+            # stays minutes; such a record is not evidence of one long drive.
+            span = max(0, end - start)
+            if dur > 0 and span > dur * 2 + 600:
+                value -= min(12000.0, (span - dur) * 2.0)
+        return value
+
+    def complementary_trip(group):
+        """Join a stale board fragment with the phone record of the same drive.
+
+        The old board detector could leave a trip open across a long stop. It
+        then saved only the first leg (short distance, SOC that even rose)
+        while the phone saved the later leg. They are two parts of one drive,
+        not duplicates, so showing only the longer phone row loses kilometres.
+        """
+        trips = [r for r in group if r["kind"] == "trip"]
+        if len(trips) < 2:
+            return None
+        phones = [r for r in trips if is_phone_session(r)]
+        boards = [r for r in trips if not is_phone_session(r)]
+        for phone in phones:
+            p0, p1 = session_bounds(phone)
+            pdur = int(phone["duration_s"] or 0) or max(0, p1 - p0)
+            pkm = num(phone.get("distance_km"))
+            ps0, ps1 = num(phone.get("soc_start")), num(phone.get("soc_end"))
+            if ps0 >= 0 and ps1 > ps0 + 1:
+                continue  # a phone "trip" with rising SOC is not a drive
+            for board in boards:
+                b0, b1 = session_bounds(board)
+                bdur = int(board["duration_s"] or 0) or max(0, b1 - b0)
+                bkm = num(board.get("distance_km"))
+                bs0, bs1 = num(board.get("soc_start")), num(board.get("soc_end"))
+                stale = ((bs0 >= 0 and bs1 > bs0 + 1) or
+                         (bdur > 0 and b1 - b0 > bdur * 2 + 600))
+                if not stale or bkm <= 0 or pkm <= bkm * 1.2:
+                    continue
+                merged = dict(phone)
+                merged["started_at"] = min(p0, b0)
+                merged["ended_at"] = max(p1, b1)
+                merged["duration_s"] = pdur + bdur
+                merged["distance_km"] = pkm + bkm
+                merged["energy_kwh"] = (num(phone.get("energy_kwh")) +
+                                        num(board.get("energy_kwh")))
+                merged["soc_start"] = bs0 if b0 <= p0 else ps0
+                merged["soc_end"] = ps1 if p1 >= b1 else bs1
+                meta = session_meta(phone)
+                meta["merged_trip_ids"] = [
+                    r["id"] for r in (board, phone) if r.get("id") is not None]
+                meta["merged_board_fragment"] = True
+                merged["meta"] = json.dumps(meta, ensure_ascii=False)
+                return merged
+        return None
+
+    out = []
+    for group in groups.values():
+        merged = complementary_trip(group) if group[0]["kind"] == "trip" else None
+        out.append(merged if merged is not None else max(group, key=score))
 
     trip_rows = [r for r in out if r["kind"] == "trip"]
     kept = []
@@ -485,15 +547,36 @@ def trim_trips_with_samples(c, rows, device_id, since=0, until=None):
         inside = [w for w in windows if w[1] >= start - 300 and w[0] <= end + 300]
         if not inside:
             continue
+        if session_meta(row).get("merged_trip_ids"):
+            # A merged drive spans a long stop. Keep every movement window in
+            # the chart instead of letting the longest leg hide the other one.
+            new_start = max(start - 300, min(start, min(w[0] for w in inside)))
+            new_end = min(end, max(w[1] for w in inside) + 60)
+            if new_end > new_start and (new_start < start or new_end < end):
+                row["started_at"] = new_start
+                row["ended_at"] = new_end
+                meta = session_meta(row)
+                meta["bounds_trimmed_to_samples"] = True
+                row["meta"] = json.dumps(meta, ensure_ascii=False)
+            continue
         main = max(inside, key=lambda w: w[1] - w[0])
         new_end = min(end, main[1] + 60)
+        # A phone/board start can be tens of seconds later than the first speed
+        # sample. Pull it back to the same movement window so the chart has the
+        # whole drive, never a different time axis from the record header.
+        new_start = max(start - 300, min(start, main[0]))
+        earlier = [session_bounds(t)[1] for t in trips if t is not row and
+                   session_bounds(t)[1] <= start]
+        if earlier:
+            new_start = max(new_start, max(earlier) + 1)
         later = [session_bounds(t)[0] for t in trips if t is not row and
                  main[1] <= session_bounds(t)[0] <= end + 300]
         if later:
             new_end = min(new_end, min(later) - 120)
-        if new_end < end:
+        if new_end < end or new_start < start:
+            row["started_at"] = new_start
             row["ended_at"] = new_end
-            row["duration_s"] = max(1, new_end - start)
+            row["duration_s"] = max(1, new_end - new_start)
             meta = session_meta(row)
             meta["bounds_trimmed_to_samples"] = True
             row["meta"] = json.dumps(meta, ensure_ascii=False)
@@ -503,6 +586,10 @@ def trim_trips_with_samples(c, rows, device_id, since=0, until=None):
 def augment_rows_with_samples(c, rows, device_id, since=0, until=None):
     """Add evidence-based rows for holes left by the old board detector."""
     until = until if until is not None else now() + 300
+    # Deduplicate while the original bounds are still intact. Trimming first
+    # used to cut a stale board record into a separate early "trip" before the
+    # overlapping phone record could hide it.
+    rows = canonical_sessions(rows)
     rows = trim_trips_with_samples(c, rows, device_id, since, until)
     return reconstructed_charge_rows(c, device_id, since, until) + rows
 

@@ -305,6 +305,67 @@ class ApiContractTests(unittest.TestCase):
         status, result, _ = self.request("GET", "/api/fw/latest?board=bogus")
         self.assertEqual(status, 400)
 
+    def test_overlapping_board_and_phone_trip_are_one_trip(self):
+        t = app.now()
+        with app.db_lock, app.db() as c:
+            uid = c.execute(
+                "INSERT INTO users(username,pass_hash,role,created_at) VALUES(?,?,?,?)",
+                ("trip-dedup-owner", app.hash_password("test-password"), "owner", t),
+            ).lastrowid
+            c.execute(
+                "INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                ("trip-dedup-cookie", uid, t, t + 600),
+            )
+            did = c.execute(
+                "INSERT INTO devices(serial,login,device_token,owner_id,status,created_at,last_seen)"
+                " VALUES(?,?,?,?,?,?,?)",
+                ("trip-dedup-board", "trip-dedup-board", "trip-dedup-token", uid,
+                 "active", t, t),
+            ).lastrowid
+            # Stale board record: started hours early, SOC rose, and the stored
+            # duration is much shorter than its wall-clock span.
+            c.execute(
+                "INSERT INTO dev_sessions(device_id,kind,started_at,ended_at,duration_s,"
+                "distance_km,energy_kwh,soc_start,soc_end,meta)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (did, "trip", t - 7200, t - 1000, 900, 5.5, 1.687, 81, 83,
+                 json.dumps({"kind": "trip", "started_at": t - 7200,
+                             "ended_at": t - 1000, "duration_s": 900})),
+            )
+            # Real phone record for the same drive: coherent duration and SOC drop.
+            c.execute(
+                "INSERT INTO dev_sessions(device_id,kind,started_at,ended_at,duration_s,"
+                "distance_km,energy_kwh,soc_start,soc_end,meta)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (did, "trip", t - 1800, t - 1200, 590, 16.0, 1.632, 97, 83,
+                 json.dumps({"kind": "trip", "device": did})),
+            )
+            for ts, spd in ((t - 7150, 60), (t - 7100, 55), (t - 7050, 50),
+                            (t - 1810, 80), (t - 1500, 60), (t - 1250, 20)):
+                c.execute(
+                    "INSERT INTO samples(device_id,ts,payload) VALUES(?,?,?)",
+                    (did, ts, json.dumps({"spd": spd})),
+                )
+
+        auth = {"Cookie": "leaf_session=trip-dedup-cookie"}
+        status, trips, _ = self.request("GET", "/api/trips", headers=auth)
+        self.assertEqual(status, 200)
+        trips = [r for r in trips if r.get("kind") in (None, "trip")]
+        self.assertEqual(len(trips), 1)
+        rec = trips[0]
+        # Both legs of the same drive are shown as one 21.5 km trip; the
+        # stored duration is the sum of driving time, not the idle gap.
+        self.assertAlmostEqual(float(rec["k"]), 21.5, places=1)
+        self.assertEqual(int(rec["d"]), 900 + 590)
+        self.assertLessEqual(rec["s"], t - 7150)   # chart includes the early leg
+        self.assertGreaterEqual(rec["e"], t - 1250)  # and the late leg
+        self.assertLessEqual(rec["e"], t - 1190)  # 60 s tail after last speed sample
+
+        status, sessions, _ = self.request(
+            "GET", f"/api/sessions?device={did}&days=1", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(len([x for x in sessions["sessions"] if x["kind"] == "trip"]), 1)
+
     def test_flash_text_and_static_path_boundary(self):
         with open(os.path.join(app.WEB_DIR, "flash.html"), encoding="utf-8") as f:
             text = f.read()
