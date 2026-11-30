@@ -345,18 +345,23 @@ def canonical_sessions(rows):
                 if not stale or bkm <= 0 or pkm <= bkm * 1.2:
                     continue
                 merged = dict(phone)
-                merged["started_at"] = min(p0, b0)
-                merged["ended_at"] = max(p1, b1)
-                merged["duration_s"] = pdur + bdur
+                # The phone leg is the coherent record; the board fragment's
+                # wall clock can be hours off. Keep the phone time axis and
+                # duration, and use the stale row only for the distance/energy
+                # it captured before the phone started recording.
+                merged["started_at"] = p0
+                merged["ended_at"] = p1
+                merged["duration_s"] = pdur
                 merged["distance_km"] = pkm + bkm
                 merged["energy_kwh"] = (num(phone.get("energy_kwh")) +
                                         num(board.get("energy_kwh")))
-                merged["soc_start"] = bs0 if b0 <= p0 else ps0
-                merged["soc_end"] = ps1 if p1 >= b1 else bs1
+                merged["soc_start"] = ps0
+                merged["soc_end"] = ps1
                 meta = session_meta(phone)
                 meta["merged_trip_ids"] = [
                     r["id"] for r in (board, phone) if r.get("id") is not None]
                 meta["merged_board_fragment"] = True
+                meta["merged_board_distance_km"] = bkm
                 merged["meta"] = json.dumps(meta, ensure_ascii=False)
                 return merged
         return None
@@ -548,15 +553,19 @@ def trim_trips_with_samples(c, rows, device_id, since=0, until=None):
         if not inside:
             continue
         if session_meta(row).get("merged_trip_ids"):
-            # A merged drive spans a long stop. Keep every movement window in
-            # the chart instead of letting the longest leg hide the other one.
-            new_start = max(start - 300, min(start, min(w[0] for w in inside)))
+            # The phone record carries the real driving time; its saved bounds
+            # can be minutes late. Anchor the end to the last speed sample and
+            # derive the start from the recorded duration, so a 30-minute drive
+            # is not displayed as a three-hour one.
             new_end = min(end, max(w[1] for w in inside) + 60)
-            if new_end > new_start and (new_start < start or new_end < end):
+            duration = int(row["duration_s"] or 0)
+            new_start = new_end - duration if duration > 0 else start
+            if new_end > new_start and (new_start != start or new_end != end):
                 row["started_at"] = new_start
                 row["ended_at"] = new_end
                 meta = session_meta(row)
                 meta["bounds_trimmed_to_samples"] = True
+                meta["start_derived_from_duration"] = True
                 row["meta"] = json.dumps(meta, ensure_ascii=False)
             continue
         main = max(inside, key=lambda w: w[1] - w[0])

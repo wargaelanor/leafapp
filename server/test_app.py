@@ -353,13 +353,15 @@ class ApiContractTests(unittest.TestCase):
         trips = [r for r in trips if r.get("kind") in (None, "trip")]
         self.assertEqual(len(trips), 1)
         rec = trips[0]
-        # Both legs of the same drive are shown as one 21.5 km trip; the
-        # stored duration is the sum of driving time, not the idle gap.
+        # The mistimed board fragment adds distance, not wall-clock time.
+        # The drive keeps the phone record's 590 s duration and ends at the
+        # last speed sample, so it starts around the real departure time.
         self.assertAlmostEqual(float(rec["k"]), 21.5, places=1)
-        self.assertEqual(int(rec["d"]), 900 + 590)
-        self.assertLessEqual(rec["s"], t - 7150)   # chart includes the early leg
-        self.assertGreaterEqual(rec["e"], t - 1250)  # and the late leg
-        self.assertLessEqual(rec["e"], t - 1190)  # 60 s tail after last speed sample
+        self.assertEqual(int(rec["d"]), 590)
+        self.assertGreater(rec["s"], t - 3000)     # not the 2-hour-old fragment
+        self.assertLessEqual(rec["s"], t - 1780)
+        self.assertGreaterEqual(rec["e"], t - 1250)  # last speed sample
+        self.assertLessEqual(rec["e"], t - 1190)     # 60 s tail
 
         status, sessions, _ = self.request(
             "GET", f"/api/sessions?device={did}&days=1", headers=auth)
