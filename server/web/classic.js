@@ -307,7 +307,10 @@
     // сглаженная линия: квадратичные сегменты через середины
     const smooth = (pts) => {
       if (!pts.length) return '';
-      if (pts.length === 1) return `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+      if (pts.length === 1) {
+        const p = pts[0];
+        return `M${p[0].toFixed(1)} ${p[1].toFixed(1)} L${(p[0] + 0.2).toFixed(1)} ${p[1].toFixed(1)}`;
+      }
       let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
       for (let i = 1; i < pts.length - 1; i++) {
         const mx = (pts[i][0] + pts[i + 1][0]) / 2;
@@ -350,10 +353,24 @@
     defs.appendChild(clipBelow);
     svg.appendChild(defs);
 
+    // A hole in telemetry must stay a hole. Without this, one point before a
+    // 10-minute silence is tied to the next cluster by a long fake line.
+    const maxGapS = opts.maxGapS || 300;
     series.forEach(sr => {
       const pts = sr._pts;
       if (!pts.length) return;
-      const dst = smooth(pts.map((p, i) => [xFor(p, i, pts.length), yFor(p[1])]));
+      const mapped = pts.map((p, i) => ({ p, x: xFor(p, i, pts.length), y: yFor(p[1]) }));
+      const chunks = [];
+      let cur = [];
+      mapped.forEach(v => {
+        if (cur.length && v.p[0] - cur[cur.length - 1].p[0] > maxGapS) {
+          chunks.push(cur);
+          cur = [];
+        }
+        cur.push(v);
+      });
+      if (cur.length) chunks.push(cur);
+      const dst = chunks.map(chunk => smooth(chunk.map(v => [v.x, v.y]))).join(' ');
       const mk = (color, clip) => {
         const path = document.createElementNS(SVGNS, 'path');
         path.setAttribute('d', dst);
