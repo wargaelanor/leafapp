@@ -272,9 +272,49 @@
     const hasTime = !!(t0 && t1 && t1 > t0);
     const longSpan = hasTime && (t1 - t0) > 86400;
 
+    // Сжимаем долгие молчания телеметрии, но не превращаем их в точку:
+    // между кластерами остаётся короткий отрезок, чтобы линия не ломалась.
+    const gapS = opts.maxGapS || 300;
+    const stamps = [...new Set(series.flatMap(sr => sr._pts.map(p => p[0])).filter(t => t > 0))]
+      .sort((a, b) => a - b);
+    const gaps = [];
+    let cutBefore = 0;
+    for (let i = 1; i < stamps.length; i++) {
+      const len = stamps[i] - stamps[i - 1];
+      if (len <= gapS) continue;
+      const keep = Math.min(60, len / 10);
+      const amount = len - keep;
+      gaps.push({
+        prev: stamps[i - 1], next: stamps[i],
+        keep, amount, cutBefore,
+        vstart: stamps[i - 1] - cutBefore,
+        vend: stamps[i - 1] - cutBefore + keep,
+      });
+      cutBefore += amount;
+    }
+    const virtualTs = (ts) => {
+      let v = ts;
+      for (const g of gaps) {
+        if (ts < g.next) break;
+        v -= g.amount;
+      }
+      return v;
+    };
+    const realTs = (v) => {
+      let ts = v;
+      for (const g of gaps) {
+        if (v < g.vstart) break;
+        if (v <= g.vend) return g.prev + (v - g.vstart);
+        ts += g.amount;
+      }
+      return ts;
+    };
+    const v0 = virtualTs(t0), v1 = virtualTs(t1);
+    const virtualSpan = (v1 - v0) || 1;
+
     const xFor = (p, i, n) => {
       if (hasTime && p[0] > 0) {
-        const f = Math.min(1, Math.max(0, (p[0] - t0) / (t1 - t0)));
+        const f = Math.min(1, Math.max(0, (virtualTs(p[0]) - v0) / virtualSpan));
         return padL + f * plotW;
       }
       return padL + (n > 1 ? i / (n - 1) : 0.5) * plotW;
@@ -353,24 +393,11 @@
     defs.appendChild(clipBelow);
     svg.appendChild(defs);
 
-    // A hole in telemetry must stay a hole. Without this, one point before a
-    // 10-minute silence is tied to the next cluster by a long fake line.
-    const maxGapS = opts.maxGapS || 300;
     series.forEach(sr => {
       const pts = sr._pts;
       if (!pts.length) return;
-      const mapped = pts.map((p, i) => ({ p, x: xFor(p, i, pts.length), y: yFor(p[1]) }));
-      const chunks = [];
-      let cur = [];
-      mapped.forEach(v => {
-        if (cur.length && v.p[0] - cur[cur.length - 1].p[0] > maxGapS) {
-          chunks.push(cur);
-          cur = [];
-        }
-        cur.push(v);
-      });
-      if (cur.length) chunks.push(cur);
-      const dst = chunks.map(chunk => smooth(chunk.map(v => [v.x, v.y]))).join(' ');
+      const mapped = pts.map((p, i) => [xFor(p, i, pts.length), yFor(p[1])]);
+      const dst = smooth(mapped);
       const mk = (color, clip) => {
         const path = document.createElementNS(SVGNS, 'path');
         path.setAttribute('d', dst);
@@ -416,7 +443,7 @@
       };
       const marks = 5;
       for (let i = 0; i < marks; i++) {
-        const ts = t0 + (t1 - t0) * (i / (marks - 1));
+        const ts = realTs(v0 + virtualSpan * (i / (marks - 1)));
         const x = padL + plotW * (i / (marks - 1));
         text(x, H - 6, clock(ts), i === 0 ? 'start' : (i === marks - 1 ? 'end' : 'middle'));
       }
@@ -483,7 +510,7 @@
         const px = (ev.clientX - r.left) * (W / r.width);
         if (px < padL - 4 || px > W - padR + 4) return hide();
         const f = Math.min(1, Math.max(0, (px - padL) / plotW));
-        const ts = t0 + f * (t1 - t0);
+        const ts = realTs(v0 + f * virtualSpan);
         const x = padL + f * plotW;
 
         vline.setAttribute('d', `M${x.toFixed(1)} ${padT} V${padT + plotH}`);
