@@ -362,6 +362,13 @@ class ApiContractTests(unittest.TestCase):
         self.assertLessEqual(rec["s"], t - 1780)
         self.assertGreaterEqual(rec["e"], t - 1250)  # last speed sample
         self.assertLessEqual(rec["e"], t - 1190)     # 60 s tail
+        # The stale fragment's telemetry is re-timed onto the real axis.
+        self.assertLess(rec["orig_s"], rec["s"])
+        self.assertGreater(rec["shift"], 0)
+        status, old_pts, _ = self.request(
+            "GET", f"/api/samples?from={rec['orig_s']}&to={rec['orig_e']}", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertTrue(old_pts["points"])
 
         status, sessions, _ = self.request(
             "GET", f"/api/sessions?device={did}&days=1", headers=auth)

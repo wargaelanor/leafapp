@@ -362,6 +362,11 @@ def canonical_sessions(rows):
                     r["id"] for r in (board, phone) if r.get("id") is not None]
                 meta["merged_board_fragment"] = True
                 meta["merged_board_distance_km"] = bkm
+                meta["merged_board_start"] = b0
+                # Only the early fragment belongs to the shifted range. Do not
+                # include the board's much later wall-clock end: that would
+                # pull legitimate phone samples into the offset as well.
+                meta["merged_board_end"] = b0 + max(60, min(bdur, 1800))
                 merged["meta"] = json.dumps(meta, ensure_ascii=False)
                 return merged
         return None
@@ -566,6 +571,14 @@ def trim_trips_with_samples(c, rows, device_id, since=0, until=None):
                 meta = session_meta(row)
                 meta["bounds_trimmed_to_samples"] = True
                 meta["start_derived_from_duration"] = True
+                # The stale fragment keeps its distance, but its telemetry must
+                # be drawn on the real time axis. Remember the offset so the
+                # chart can fetch that range separately and shift it into the
+                # trip window.
+                old_start = int(meta.get("merged_board_start") or start)
+                shift = new_start - old_start
+                if 0 < shift < 6 * 3600:
+                    meta["sample_shift_s"] = shift
                 row["meta"] = json.dumps(meta, ensure_ascii=False)
             continue
         main = max(inside, key=lambda w: w[1] - w[0])
@@ -2045,6 +2058,7 @@ class Api(BaseHTTPRequestHandler):
         out = []
         for r in canonical_sessions(rows):
             wh = (r["energy_kwh"] or 0) * 1000.0
+            meta = session_meta(r)
             out.append({
                 "s": r["started_at"] or 0,
                 "e": r["ended_at"] or 0,
@@ -2057,6 +2071,12 @@ class Api(BaseHTTPRequestHandler):
                 "s1": r["soc_end"] if r["soc_end"] is not None else -1,
                 "r": "server",
                 "kind": r["kind"],
+                # Mistimed board fragment: its telemetry is drawn after an
+                # offset so the chart is not empty for the first part of a
+                # continuous drive.
+                "orig_s": int(meta.get("merged_board_start") or 0),
+                "orig_e": int(meta.get("merged_board_end") or 0),
+                "shift": int(meta.get("sample_shift_s") or 0),
             })
         # Короткие огрызки поездки (5 с / 0.1 км) — не поездки, а артефакт
         # перезапуска платы. Приклеиваем их к соседней нормальной поездке

@@ -717,6 +717,14 @@
     let pts = [];
     try {
       pts = (await api(`/api/samples?device=&from=${s}&to=${e}`)).points || [];
+      // A merged trip can include an older fragment whose timestamps were
+      // wrong. Fetch that range separately and move it onto the real time
+      // axis, otherwise the chart is empty for most of the drive.
+      if (rec.orig_s && rec.orig_e && rec.shift > 0) {
+        const old = (await api(`/api/samples?device=&from=${rec.orig_s}&to=${rec.orig_e}`)).points || [];
+        old.forEach(p => { p.ts = Number(p.ts) + Number(rec.shift); });
+        pts = pts.concat(old).sort((a, b) => Number(a.ts) - Number(b.ts));
+      }
     } catch { }
 
     // Точки храним вместе со временем: по нему подписывается ось X.
