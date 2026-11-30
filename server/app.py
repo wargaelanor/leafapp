@@ -2424,10 +2424,18 @@ class Api(BaseHTTPRequestHandler):
                 p = json.loads(r["payload"])
             except Exception:
                 continue
+            soc = p.get("soc")
+            # -1 means "BMS did not answer". Sending it as a percentage draws
+            # a fake vertical spike on the SOC chart.
+            try:
+                if soc is not None and not 0 <= float(soc) <= 100:
+                    soc = None
+            except (TypeError, ValueError):
+                soc = None
             pts.append({
                 "ts": r["ts"],
                 "kw": p.get("pack_kw"),
-                "soc": p.get("soc"),
+                "soc": soc,
                 "batt": p.get("batt"),
                 "spd": p.get("spd"),
             })

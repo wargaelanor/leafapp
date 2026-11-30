@@ -340,11 +340,12 @@ class ApiContractTests(unittest.TestCase):
                 (did, "trip", t - 1800, t - 1200, 590, 16.0, 1.632, 97, 83,
                  json.dumps({"kind": "trip", "device": did})),
             )
-            for ts, spd in ((t - 7150, 60), (t - 7100, 55), (t - 7050, 50),
-                            (t - 1810, 80), (t - 1500, 60), (t - 1250, 20)):
+            for ts, spd, soc in ((t - 7150, 60, 81), (t - 7100, 55, -1),
+                                 (t - 7050, 50, 83), (t - 1810, 80, 97),
+                                 (t - 1500, 60, 90), (t - 1250, 20, 83)):
                 c.execute(
                     "INSERT INTO samples(device_id,ts,payload) VALUES(?,?,?)",
-                    (did, ts, json.dumps({"spd": spd})),
+                    (did, ts, json.dumps({"spd": spd, "soc": soc})),
                 )
 
         auth = {"Cookie": "leaf_session=trip-dedup-cookie"}
@@ -369,6 +370,8 @@ class ApiContractTests(unittest.TestCase):
             "GET", f"/api/samples?from={rec['orig_s']}&to={rec['orig_e']}", headers=auth)
         self.assertEqual(status, 200)
         self.assertTrue(old_pts["points"])
+        self.assertTrue(all(p["soc"] is None or 0 <= p["soc"] <= 100
+                            for p in old_pts["points"]))
 
         status, sessions, _ = self.request(
             "GET", f"/api/sessions?device={did}&days=1", headers=auth)

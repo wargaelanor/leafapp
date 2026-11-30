@@ -699,6 +699,9 @@
       soc: 'Заряд, %',
       batt: 'Батарея, °C',
     };
+    // Скорость — красным: зелёный уже занят рекуперацией на графике мощности,
+    // синий — основной линией, оранжевый — температурой, фиолетовый — SOC.
+    const colors = { kw: 'var(--accent)', spd: '#ff3b30', batt: '#ff9500', soc: '#af52de' };
     // Поездка: мощность, скорость, заряд и температура. Зарядка: без скорости,
     // там важнее температура батареи.
     const keys = kind === 'trip' ? ['kw', 'spd', 'soc', 'batt'] : ['kw', 'batt', 'soc'];
@@ -708,7 +711,7 @@
 
     box.innerHTML = `
       <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
-        ${keys.map(k => `<button data-k="${k}" class="lc-btn" style="padding:6px 10px;border-radius:14px;border:1px solid var(--line);background:${state[k] ? 'var(--accent)' : 'var(--surface)'};color:${state[k] ? '#fff' : 'var(--text)'};font-size:12px">${LABELS[k]}</button>`).join('')}
+        ${keys.map(k => `<button data-k="${k}" class="lc-btn" style="padding:6px 10px;border-radius:14px;border:1px solid var(--line);background:${state[k] ? 'var(--accent)' : 'var(--surface)'};color:${state[k] ? '#fff' : 'var(--text)'};font-size:12px"><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${colors[k]};margin-right:5px;vertical-align:middle"></i>${LABELS[k]}</button>`).join('')}
       </div>
       <div class="lc-chart"></div>`;
     item.appendChild(box);
@@ -736,7 +739,11 @@
       if (p.spd !== undefined && p.spd !== null) series.spd.push([ts, Number(p.spd)]);
       // -99 значит «BMS не ответил» — такую точку в график не берём
       if (p.batt !== undefined && p.batt !== null && Number(p.batt) > -50) series.batt.push([ts, Number(p.batt)]);
-      if (p.soc !== undefined && p.soc !== null) series.soc.push([ts, Number(p.soc)]);
+      // -1 means the BMS did not answer; plotting it as a percentage creates
+      // a fake vertical jump on the charge trace.
+      if (p.soc !== undefined && p.soc !== null && Number(p.soc) >= 0 && Number(p.soc) <= 100) {
+        series.soc.push([ts, Number(p.soc)]);
+      }
     });
 
     // Сессия заряда может дойти до сервера без сэмплов: устройство в это время
@@ -775,10 +782,6 @@
       b.style.color = 'var(--text)';
       b.title = 'нет данных';
     });
-
-    // Скорость — красным: зелёный уже занят рекуперацией на графике мощности,
-    // синий — основной линией, оранжевый — температурой, фиолетовый — SOC.
-    const colors = { kw: 'var(--accent)', spd: '#ff3b30', batt: '#ff9500', soc: '#af52de' };
 
     function draw() {
       const sel = Object.keys(state).filter(k => state[k] && series[k].length);
