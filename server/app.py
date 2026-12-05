@@ -22,6 +22,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 from urllib.parse import urlparse, parse_qs
 
 import xlsx as xl
@@ -3164,6 +3165,30 @@ class Api(BaseHTTPRequestHandler):
             if not name.lower().endswith(".bin") or not os.path.isfile(full):
                 return self.err(404, "firmware not found")
             url = SERVER_BASE + "/fw/" + name
+            if body.get("plain"):
+                # Older boards run out of RAM inside the TLS session before
+                # Update.begin(); the plain device port serves the same bytes
+                # without TLS. sha256 rides along for boards that verify it.
+                url = plain_fw_url("TCALL" if "tcall" in name.lower() else "T2CAN")
+            override = str(body.get("url") or "").strip()
+            if override:
+                # Explicit download URL (e.g. this server's LAN address while
+                # the board is at home). Only our own host or a private network
+                # address is accepted, so the command cannot be pointed at a
+                # third-party host.
+                o = urlparse(override)
+                host = (o.hostname or "").lower()
+                base_host = SERVER_BASE.split("://", 1)[-1].split("/")[0].lower()
+                if o.scheme not in ("http", "https") or not host:
+                    return self.err(400, "bad url override")
+                same_host = host == base_host or host.endswith("." + base_host)
+                try:
+                    private = ipaddress.ip_address(host).is_private
+                except ValueError:
+                    private = False
+                if not (same_host or private):
+                    return self.err(400, "bad url override")
+                url = override
             sha = fw_sha256(full)
             with db_lock, db() as c:
                 cur = c.execute(

@@ -305,6 +305,36 @@ class ApiContractTests(unittest.TestCase):
         status, result, _ = self.request("GET", "/api/fw/latest?board=bogus")
         self.assertEqual(status, 400)
 
+    def test_firmware_update_url_override_is_restricted(self):
+        t = app.now()
+        with app.db_lock, app.db() as c:
+            uid = c.execute(
+                "INSERT INTO users(username,pass_hash,role,created_at) VALUES(?,?,?,?)",
+                ("fwurl-admin", app.hash_password("test-password"), "admin", t),
+            ).lastrowid
+            c.execute(
+                "INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                ("fwurl-cookie", uid, t, t + 600),
+            )
+            did = c.execute(
+                "INSERT INTO devices(serial,login,device_token,owner_id,status,created_at,last_seen)"
+                " VALUES(?,?,?,?,?,?,?)",
+                ("fwurl-board", "fwurl-board", "fwurl-token", uid, "active", t, t),
+            ).lastrowid
+        auth = {"Cookie": "leaf_session=fwurl-cookie"}
+        # A third-party host must be rejected outright.
+        status, _, _ = self.request("POST", "/api/admin/firmware/update", {
+            "device": did, "file": "FR-2can.215.bin",
+            "url": "http://evil.example.com/f.bin"}, auth)
+        self.assertEqual(status, 400)
+        # A private LAN address of our own server is accepted.
+        if os.path.isfile(os.path.join(app.WEB_DIR, "fw", "FR-2can.215.bin")):
+            status, res, _ = self.request("POST", "/api/admin/firmware/update", {
+                "device": did, "file": "FR-2can.215.bin",
+                "url": "http://192.168.1.90:8090/api/device/fw/download?board=T2CAN"}, auth)
+            self.assertEqual(status, 200)
+            self.assertTrue(res["url"].startswith("http://192.168.1.90:8090"))
+
     def test_trip_cell_diagnostics_reach_the_list(self):
         t = app.now()
         with app.db_lock, app.db() as c:
