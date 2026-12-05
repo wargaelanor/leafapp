@@ -167,11 +167,18 @@ static bool splitUrl(const char* url, String& host, uint16_t& port, String& path
   } else {
     port = 443;
   }
+  // An explicit port is allowed only between ':' and the next '/'. The old
+  // code cut everything after the port, so "http://host:8090/fw/x.bin" asked
+  // the server for "/" instead of the image (and got 403 on the plain port).
+  String pathAfterPort;
   int colon = u.indexOf(':');
-  if (colon >= 0) {
-    // явный порт в URL: https://host:port или http://host:8090
-    long p = u.substring(colon + 1).toInt();
+  int firstSlash = u.indexOf('/');
+  if (colon >= 0 && (firstSlash < 0 || colon < firstSlash)) {
+    String tail = u.substring(colon + 1);
+    int slashInTail = tail.indexOf('/');
+    long p = (slashInTail >= 0 ? tail.substring(0, slashInTail) : tail).toInt();
     if (p > 0 && p < 65536) port = (uint16_t)p;
+    if (slashInTail >= 0) pathAfterPort = tail.substring(slashInTail);
     u = u.substring(0, colon);
   }
   int slash = u.indexOf('/');
@@ -180,7 +187,7 @@ static bool splitUrl(const char* url, String& host, uint16_t& port, String& path
     host = u.substring(0, slash);
   } else {
     host = u;
-    path = "/";
+    path = pathAfterPort.length() ? pathAfterPort : String("/");
   }
   return tls;
 }
