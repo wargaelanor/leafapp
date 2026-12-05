@@ -305,6 +305,32 @@ class ApiContractTests(unittest.TestCase):
         status, result, _ = self.request("GET", "/api/fw/latest?board=bogus")
         self.assertEqual(status, 400)
 
+    def test_sync_passes_battery_fields_to_status(self):
+        status, enrolled, _ = self.request("POST", "/api/device/enroll", {
+            "serial": "batt-serial", "login": "batt-board", "fw": "215"})
+        self.assertEqual(status, 200)
+        headers = {"Authorization": "Bearer " + enrolled["device_token"]}
+        t = app.now()
+        status, result, _ = self.request("POST", "/api/device/sync", {
+            "ts": t, "soc": 55, "gids": 240, "cdelta": 37, "sel": 1,
+            "tpms": [32.1, 33.0, 31.5, 32.8], "tpms_ok": 15}, headers)
+        self.assertEqual((status, result["ok"]), (200, True))
+
+        with app.db_lock, app.db() as c:
+            uid = c.execute(
+                "INSERT INTO users(username,pass_hash,role,created_at) VALUES(?,?,?,?)",
+                ("batt-admin", app.hash_password("test-password"), "admin", t),
+            ).lastrowid
+            c.execute(
+                "INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                ("batt-cookie", uid, t, t + 600),
+            )
+        auth = {"Cookie": f"leaf_session=batt-cookie; leaf_dev={enrolled['device_id']}"}
+        status, result, _ = self.request("GET", "/api/status", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertEqual((result["gids"], result["cdelta"], result["sel"]), (240, 37, 1))
+        self.assertEqual(result["tpms"], [32.1, 33.0, 31.5, 32.8])
+
     def test_overlapping_board_and_phone_trip_are_one_trip(self):
         t = app.now()
         with app.db_lock, app.db() as c:

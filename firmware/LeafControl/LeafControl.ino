@@ -2039,6 +2039,42 @@ void handleCellDelta(int millivolts) {
   if (millivolts < 0 || millivolts > 1000) return;
   evData.cellDeltaMv = millivolts;
 }
+
+void handleCellVoltages(const uint16_t* mv, uint8_t count) {
+  if (!mv || count == 0 || count > 96) return;
+  for (uint8_t i = 0; i < count; i++) evData.cellMv[i] = mv[i];
+  evData.cellVoltagesValid = count == 96;
+}
+
+// 0x421 — селектор КПП. Пассивный широковещательный кадр, поэтому доверять
+// можно только свежему значению: при заснувшей шине старый P не является
+// событием (то же правило, что и для UDS-селектора).
+static uint32_t selectorSeenMs = 0;
+
+void handleSelectorPosition(int8_t gear) {
+  if (gear < 1 || gear > 7) return;
+  evData.selectorGear = gear;
+  selectorSeenMs = millis();
+}
+
+// Age of the last 0x421 frame in ms; UINT32_MAX when never seen.
+uint32_t selectorAgeMs() {
+  return selectorSeenMs ? (uint32_t)(millis() - selectorSeenMs) : UINT32_MAX;
+}
+
+void handleTpmsPressures(const float* psi, uint8_t validBits) {
+  if (!psi) return;
+  for (int i = 0; i < 4; i++) {
+    float v = psi[i];
+    // 0 means "no sensor / no data" on cars without TPMS; a real pressure is
+    // always above 10 psi.
+    if (v > 10.0f && v < 150.0f) {
+      evData.tpmsPsi[i] = v;
+      evData.tpmsSeen |= (uint8_t)(1 << i);
+    }
+  }
+  (void)validBits;
+}
 static void sendCommandNotEnabledHttp() {
   server.send(501, "application/json", "{\"error\":\"command_not_enabled\"}");
 }

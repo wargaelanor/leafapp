@@ -19,6 +19,11 @@ inline constexpr CANMessage<8> battery_temp_hvb_readout = {0x5C0}; // LBC pack t
 inline constexpr CANMessage<5> battery_temp_vcm_readout = {0x5B3}; // VCM pack temperature (fallback)
 inline constexpr CANMessage<4> odometer_readout = {0x5C5};
 inline constexpr CANMessage<6> speed_readout = {0x284};   // скорость, км/ч (OVMS: d4<<8|d5 / 98)
+// OVMS poll-list additions, both passive CAR-CAN broadcasts (no TX):
+// 0x421 DashShifterPosition, DLC 1: (d[0]>>3)&7 -> 0/1=P 2=R 3=N 4=D 7=D/Eco.
+// 0x385 TPMS pressures, only present when the car has sensors.
+inline constexpr CANMessage<1> selector_readout = {0x421};
+inline constexpr CANMessage<6> tpms_readout = {0x385};
 inline constexpr CANMessage<7> odometer_units_readout = {0x355};
 inline constexpr CANMessage<4> battery_pack_readout = {0x1DB};
 
@@ -93,9 +98,12 @@ void handleHeadlightsStatus(bool on);
 void handleInstrumentRange(int km);
 void handleBatteryTemp(float temp);
 void handleCellDelta(int millivolts);
+void handleCellVoltages(const uint16_t* mv, uint8_t count);  // BMS group 0x02
 void handlePackVoltage(float voltage);
 void handleOdometer(uint32_t km);
 void handleVin(const char* vin);
+void handleSelectorPosition(int8_t gear);   // 1=P 2=R 3=N 4=D (from 0x421)
+void handleTpmsPressures(const float* psi, uint8_t validBits); // 0x385
 
 
 // Sequence State Machine

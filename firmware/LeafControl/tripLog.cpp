@@ -28,6 +28,7 @@ extern void serverApiHistSample(float soc, float kw, float batt, float spd);
 extern EvBatteryData evData;
 extern bool isChargingNow;
 extern float currentSOC;
+extern uint32_t selectorAgeMs();   // 0x421 freshness, UINT32_MAX when never seen
 extern void requestVehicleWake();
 extern void noteVehicleAwake();
 extern WebServer server;
@@ -527,6 +528,15 @@ void tripLogTick() {
   bool gearFresh = udsData.gearMs && now - udsData.gearMs < 30000UL;
   bool gearDriving = gearFresh && (udsData.gear == 4 || udsData.gear == 7 ||
                                    udsData.gear == 2);
+  // Passive 0x421 selector (OVMS reads the same broadcast). It answers even
+  // when the UDS gateway refuses 0x22 requests, but the freshness rule is the
+  // same: a stale P after a bus sleep is not a parking event.
+  uint32_t selAge = selectorAgeMs();
+  bool selFresh = selAge != UINT32_MAX && selAge < 30000UL;
+  if (selFresh && (evData.selectorGear == 4 || evData.selectorGear == 7 ||
+                   evData.selectorGear == 2)) {
+    gearDriving = true;
+  }
   bool moving = odoMoving || speeding || gearDriving;
   bool stationary = !moving;
 
@@ -648,8 +658,10 @@ void tripLogTick() {
     // нет тяги и нет движения. Стоянки в пути (селектор не в P) поездку не
     // делят: раньше её рвало через 3 минуты и получалось «1 км + 16 км».
     bool carOff = (gearFresh && udsData.gear == 1) ||
+                  (selFresh && evData.selectorGear == 1) ||
                   (!ready && powerW < 150.0f &&
-                   !(gearFresh && udsData.gear != 1));
+                   !(gearFresh && udsData.gear != 1) &&
+                   !(selFresh && evData.selectorGear != 1));
     if (!moved && speedKph < 0.5f && !charging && carOff) {
       if (tripOffSinceMs == 0) tripOffSinceMs = now;
     } else {

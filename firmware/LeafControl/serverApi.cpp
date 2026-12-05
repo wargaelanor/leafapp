@@ -773,13 +773,24 @@ static String stateJson() {
   time_t tnow = time(nullptr);
   uint32_t ts = (tnow > 1600000000) ? (uint32_t)tnow : 0;
 
-  char body[640];
+  // TPMS is only sent when 0x385 ever produced real pressures: cars without
+  // sensors broadcast zeros, and a permanent "0 psi" would look like a fault.
+  char tpmsField[64] = "";
+  if (evData.tpmsSeen) {
+    snprintf(tpmsField, sizeof(tpmsField),
+             ",\"tpms\":[%.1f,%.1f,%.1f,%.1f],\"tpms_ok\":%u",
+             (double)evData.tpmsPsi[0], (double)evData.tpmsPsi[1],
+             (double)evData.tpmsPsi[2], (double)evData.tpmsPsi[3],
+             (unsigned)evData.tpmsSeen);
+  }
+  char body[760];
   snprintf(body, sizeof(body),
            "{\"ts\":%lu,\"soc\":%.1f,\"odo\":%.0f,\"cabin\":%.1f,\"amb\":%.1f,"
            "\"batt\":%.1f,\"pack_v\":%.1f,\"pack_kw\":%.2f,\"v12\":%.1f,"
            "\"hvac\":%d,\"charging\":%d,\"locked\":%d,\"doors\":%d,\"soh\":%d,\"spd\":%.1f,"
            "\"bus_age_s\":%lu,\"profile\":\"%s\",\"profile_mode\":\"%s\","
-           "\"sim_kb\":%lu,\"sim_limit_mb\":%d,\"sim_blocked\":%d}",
+           "\"sim_kb\":%lu,\"sim_limit_mb\":%d,\"sim_blocked\":%d,"
+           "\"gids\":%d,\"cdelta\":%d,\"sel\":%d%s}",
            (unsigned long)ts,
            soc >= 0 ? soc : -1.0,
            (double)evData.odometerKm,
@@ -790,7 +801,8 @@ static String stateJson() {
            (doorFL || doorFR || doorRL || doorRR || doorTrunk) ? 1 : 0,
             evData.soh, (double)evSpeedKph(),
            (unsigned long)busAgeSeconds(), leafProfileName(), leafProfileModeName(),
-           (unsigned long)simTrafficTotalKb(), getSimTrafficLimitMb(), simTrafficBlocked() ? 1 : 0);
+           (unsigned long)simTrafficTotalKb(), getSimTrafficLimitMb(), simTrafficBlocked() ? 1 : 0,
+           evData.gids, evData.cellDeltaMv, (int)evData.selectorGear, tpmsField);
 
   return String(body);
 }

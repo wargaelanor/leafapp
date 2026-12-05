@@ -147,6 +147,33 @@ void handleSpeedMessage(const uint8_t* data, uint8_t len) {
     handleEvSpeed(kph);
 }
 
+// 0x421 — селектор КПП на приборке (OVMS reads the same frame). Value 5/6 is
+// undefined in the DBC, so only the documented codes are published. The
+// selector is the honest end-of-trip signal: P means the driver parked, even
+// while the car still answers CAN.
+void handleSelectorMessage(const uint8_t* data, uint8_t len) {
+    if (len < 1) return;
+    uint8_t raw = (data[0] >> 3) & 0x07;
+    int8_t gear;
+    switch (raw) {
+        case 0: case 1: gear = 1; break;   // P
+        case 2: gear = 2; break;           // R
+        case 3: gear = 3; break;           // N
+        case 4: gear = 4; break;           // D
+        case 7: gear = 7; break;           // D/Eco
+        default: return;                  // 5/6 undefined
+    }
+    handleSelectorPosition(gear);
+}
+
+// 0x385 — TPMS (psi per bit, OVMS). Bytes 2..5 are FR FL RR RL; byte 6 holds
+// validity bits. Cars without sensors broadcast zeros — that is no data.
+void handleTpmsMessage(const uint8_t* data, uint8_t len) {
+    if (len < 6) return;
+    float psi[4] = { data[2], data[3], data[4], data[5] };
+    handleTpmsPressures(psi, data[6] & 0x0F);
+}
+
 void handleRangeInstrumentMessage(const uint8_t* data, uint8_t len) {
     (void)len;
     // ZE1: verified on this car (05 10 -> 162 km on the cluster).
@@ -276,10 +303,12 @@ static unsigned long bmsQueryStartedMs = 0;
 static unsigned long lastBmsQueryMs = 0;
 // OVMS polls four ZE1 groups: 0x01 battery (SOC/Hx/Ah), 0x02 cells,
 // 0x04 temperatures, 0x61 SOH. Rotating through all of them gives the same
-// data set as upstream instead of only cells/temperatures.
-static const uint8_t kBmsGroups[] = {0x04, 0x01, 0x61};
+// data set as upstream instead of only cells/temperatures. The cells group
+// carries the 96 individual voltages; it is polled rarely (30 min) because
+// the LBC channel tolerates only a few questions per wake window.
+static const uint8_t kBmsGroups[] = {0x04, 0x01, 0x61, 0x02};
 static const BmsQuery kBmsQueryTypes[] = {
-    BmsQuery::TEMPERATURES, BmsQuery::BATTERY, BmsQuery::SOH
+    BmsQuery::TEMPERATURES, BmsQuery::BATTERY, BmsQuery::SOH, BmsQuery::CELLS
 };
 #define BMS_GROUP_COUNT (sizeof(kBmsGroups) / sizeof(kBmsGroups[0]))
 static uint8_t bmsGroupIndex = 0;
@@ -290,10 +319,10 @@ static uint8_t bmsFailStreak = 0;
 // LBC answer two groups and then ignore everything for minutes, which looked
 // like "temperature never shows up". Keep a per-group slot and back a silent
 // group off instead of flooding the gateway.
-static const uint16_t kBmsPeriodSec[] = {180, 60, 900};
+static const uint16_t kBmsPeriodSec[] = {180, 60, 900, 1800};
 static const uint16_t kBmsBackoffMaxSec = 240;
-static unsigned long bmsGroupDueMs[BMS_GROUP_COUNT] = {0, 0, 0};
-static uint16_t bmsGroupBackoffSec[BMS_GROUP_COUNT] = {0, 0, 0};
+static unsigned long bmsGroupDueMs[BMS_GROUP_COUNT] = {0, 0, 0, 0};
+static uint16_t bmsGroupBackoffSec[BMS_GROUP_COUNT] = {0, 0, 0, 0};
 static unsigned long bmsLastReplyMs = 0;
 static uint32_t bmsFailCount = 0;
 // Measured on the car: the LBC answers two groups right after the car wakes up
@@ -366,6 +395,7 @@ static void decodeBmsReply() {
         // accept whichever order yields 96 plausible cells.
         uint16_t minMv = 0, maxMv = 0;
         uint8_t validCells = 0;
+        bool littleEndian = false;
         for (uint8_t pass = 0; pass < 2; pass++) {
             bool little = (pass == 1);
             minMv = UINT16_MAX;
@@ -382,9 +412,19 @@ static void decodeBmsReply() {
                     validCells++;
                 }
             }
-            if (validCells == 96) break;
+            if (validCells == 96) { littleEndian = little; break; }
         }
-        if (validCells == 96) handleCellDelta((int)maxMv - (int)minMv);
+        if (validCells == 96) {
+            handleCellDelta((int)maxMv - (int)minMv);
+            uint16_t cells[96];
+            for (uint8_t i = 0; i < 96; i++) {
+                uint16_t lo = payload[i * 2];
+                uint16_t hi = payload[i * 2 + 1];
+                cells[i] = littleEndian ? (uint16_t)(lo | (hi << 8))
+                                        : (uint16_t)((lo << 8) | hi);
+            }
+            handleCellVoltages(cells, 96);
+        }
         if (payloadLength >= 194) {
             uint16_t packCentivolts = ((uint16_t)payload[192] << 8) | payload[193];
             handlePackVoltage(packCentivolts / 100.0f);
@@ -546,6 +586,8 @@ static const MessageParser parsers[] = {
     CAN_PARSER(odometer_units_readout, handleOdometerUnitsMessage),
     CAN_PARSER(odometer_readout, handleOdometerMessage),
   CAN_PARSER(speed_readout, handleSpeedMessage),
+    CAN_PARSER(selector_readout, handleSelectorMessage),
+    CAN_PARSER(tpms_readout, handleTpmsMessage),
     { 0x79A, 1, handleVcmResponse },
     { 0x763, 1, handleBcmResponse },   // Tier-1 UDS: BCM (TPMS)
     { 0x760, 1, handleAbsResponse },   // Tier-1 UDS: ABS (brake/accel/angle)
