@@ -305,6 +305,35 @@ class ApiContractTests(unittest.TestCase):
         status, result, _ = self.request("GET", "/api/fw/latest?board=bogus")
         self.assertEqual(status, 400)
 
+    def test_plain_port_serves_firmware_at_root(self):
+        """Boards up to FR-2can.215 cut the path off URLs with an explicit
+        port, so plain-OTA downloads arrive as GET / — must be the image."""
+        import hashlib
+        plain = ThreadingHTTPServer(("127.0.0.1", 0), app.PlainDeviceApi)
+        thread = threading.Thread(target=plain.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", plain.server_port)
+            conn.request("GET", "/")
+            resp = conn.getresponse()
+            raw = resp.read()
+            conn.close()
+            if resp.status == 404:
+                self.skipTest("no firmware images in this checkout")
+            self.assertEqual(resp.status, 200)
+            name = app.fw_latest_name("T2CAN")
+            with open(os.path.join(app.WEB_DIR, "fw", name), "rb") as handle:
+                self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                                 hashlib.sha256(handle.read()).hexdigest())
+            # everything else stays closed on the plain port
+            conn = http.client.HTTPConnection("127.0.0.1", plain.server_port)
+            conn.request("GET", "/api/health")
+            self.assertEqual(conn.getresponse().status, 403)
+            conn.close()
+        finally:
+            plain.shutdown()
+            plain.server_close()
+
     def test_firmware_update_url_override_is_restricted(self):
         t = app.now()
         with app.db_lock, app.db() as c:

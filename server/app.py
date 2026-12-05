@@ -3316,10 +3316,28 @@ class PlainDeviceApi(Api):
     SIM800 не умеет TLS с SNI, поэтому до сервера ему нужен отдельный порт.
     Здесь открыты только /api/device/* — страницы, вход по паролю и админка
     на этот порт не попадают.
+
+    Исключение: GET / отдаёт последний образ прошивки. Прошивка до FR-2can.215
+    включительно обрезает путь при явном порте в URL ("host:8090/путь" → "host"),
+    поэтому скачивание по plain-порту приходит именно на "/". Образ публичен и
+    по HTTPS (/fw/...), так что раздача его здесь ничего не раскрывает.
     """
 
     def route(self, method: str):
         path = urlparse(self.path).path.rstrip("/") or "/"
+        if path == "/" and method == "GET":
+            q = parse_qs(urlparse(self.path).query)
+            board = ((q.get("board") or ["T2CAN"])[0]).upper()
+            name = fw_latest_name(board if board in FW_NAME_PATTERNS else "T2CAN")
+            if not name:
+                return self.err(404, "no firmware")
+            try:
+                with open(os.path.join(WEB_DIR, "fw", name), "rb") as f:
+                    data = f.read()
+            except OSError:
+                return self.err(404, "no firmware")
+            return self._send(200, data, "application/octet-stream",
+                              {"Content-Disposition": "attachment; filename=" + name})
         if not path.startswith("/api/device/"):
             return self.err(403, "https only")
         return super().route(method)
