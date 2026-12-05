@@ -828,13 +828,13 @@ static bool sendState() {
 static void sendConfig() {
   char body[760];
   snprintf(body, sizeof(body),
-           "{\"remote_mode\":%d,\"charge_limit\":%d,\"locking\":%d,\"sleep\":%d,\"sleep_after\":%d,"
+           "{\"remote_mode\":%d,\"charge_limit\":%d,\"cell_report\":%d,\"locking\":%d,\"sleep\":%d,\"sleep_after\":%d,"
            "\"wake_fast\":%d,\"wake_slow\":%d,\"uds\":%d,\"uds_tpms\":%d,"
            "\"modem\":%d,\"apn\":\"%s\",\"apn_user\":\"%s\",\"vehicle_profile\":%d,"
            "\"tariff_day\":%.2f,\"tariff_night\":%.2f,\"night_from\":%u,\"night_to\":%u,"
            "\"ssid\":\"%s\",\"ssid2\":\"%s\",\"ssid3\":\"%s\",\"pass_set\":[%d,%d,%d]}",
            (int)getRemoteTransport(),
-           getChargeLimitPct(), getLockingEnabled() ? 1 : 0, getSleepEnabled() ? 1 : 0,
+           getChargeLimitPct(), getCellReportMode(), getLockingEnabled() ? 1 : 0, getSleepEnabled() ? 1 : 0,
            getSleepAfterHours(), getWakeFastMinutes(), getWakeSlowMinutes(),
            getUdsEnabled() ? 1 : 0, getUdsTpmsEnabled() ? 1 : 0,
            getModemEnable() ? 1 : 0, getModem800Apn(), getModem800User(), getVehicleProfile(),
@@ -945,6 +945,12 @@ static void applyConfig(const char* argsJson) {
     setUiLite(mode == RemoteTransport::SERVER);
   }
   else if (!strcmp(key, "charge_limit")) setChargeLimitPct(ival);
+  else if (!strcmp(key, "cell_report")) {
+    if (setCellReportMode(ival) != ConfigStatus::OK) {
+      Serial.printf("[srv] cell_report %d rejected\n", ival);
+      return;
+    }
+  }
   else if (!strcmp(key, "locking")) setLockingEnabled(bval);
   else if (!strcmp(key, "sleep")) setSleepEnabled(bval);
   else if (!strcmp(key, "sleep_after")) setSleepAfterHours(ival);
@@ -1791,15 +1797,35 @@ static bool sendOneRecord() {
   double wh = field("\"w\":", 0);
   double s0 = field("\"s0\":", -1);
   double s1 = field("\"s1\":", -1);
+  // Cell diagnostics ride along in the trip record ("cd" worst imbalance mV,
+  // "cm"/"cw" lowest cell voltage and its number in report mode 1). Absent
+  // fields stay out of the body: the server treats them as no data.
+  auto optField = [&](const char* key) -> double {
+    return strstr(line, key) ? field(key, -1) : -1;
+  };
+  double cd = optField("\"cd\":");
+  double cm = optField("\"cm\":");
+  double cx = optField("\"cx\":");
+  double cw = optField("\"cw\":");
 
-  char body[320];
+  char body[360];
+  char cellJson[80] = "";
+  if (cd >= 0) {
+    if (cm >= 0 && cw > 0) {
+      snprintf(cellJson, sizeof(cellJson),
+               ",\"cell_delta_mv\":%.0f,\"cell_min_mv\":%.0f,\"cell_max_mv\":%.0f,\"cell_weak_no\":%.0f",
+               cd, cm, cx, cw);
+    } else {
+      snprintf(cellJson, sizeof(cellJson), ",\"cell_delta_mv\":%.0f", cd);
+    }
+  }
   snprintf(body, sizeof(body),
            "{\"kind\":\"%s\",\"started_at\":%lu,\"ended_at\":%lu,\"duration_s\":%lu,"
-           "\"distance_km\":%.2f,\"energy_kwh\":%.3f,\"soc_start\":%.0f,\"soc_end\":%.0f}",
+           "\"distance_km\":%.2f,\"energy_kwh\":%.3f,\"soc_start\":%.0f,\"soc_end\":%.0f%s}",
            (strcmp(kind, "charge") == 0) ? "charge"
                                          : (strcmp(kind, "climate") == 0 ? "climate" : "trip"),
            (unsigned long)s, (unsigned long)e, (unsigned long)d,
-           km, wh / 1000.0, s0, s1);
+           km, wh / 1000.0, s0, s1, cellJson);
 
   String resp;
   if (postJson("/api/device/session", body, resp)) {

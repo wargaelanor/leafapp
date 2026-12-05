@@ -1193,6 +1193,25 @@ void bmsRequestImmediateBurst() {
     bmsForceWindowUntilMs = now + 15000UL;
 }
 
+// Ask only the 96-cell group (0x02) as fast as the channel allows: used when
+// a short trip ends before the 30-minute rotation would reach cells. Other
+// groups keep their own deadlines, so this cannot starve them.
+void bmsRequestCellsNow() {
+    unsigned long now = millis();
+    for (uint8_t i = 0; i < BMS_GROUP_COUNT; i++) {
+        if (kBmsQueryTypes[i] == BmsQuery::CELLS) {
+            bmsGroupDueMs[i] = now;
+            bmsGroupBackoffSec[i] = 0;
+        } else if (bmsGroupDueMs[i] != 0 && (long)(bmsGroupDueMs[i] - now) < 0) {
+            // Let an already-due group answer first; cells go next.
+            bmsGroupDueMs[i] = now + 1500UL;
+        }
+    }
+    bmsCooldownUntilMs = 0;
+    bmsFailStreak = 0;
+    bmsForceWindowUntilMs = now + 15000UL;
+}
+
 // Sustain the proven climate session with the same requested-temperature byte
 // used by its enable/release frames.
 static unsigned long lastHvacKeepaliveMs = 0;

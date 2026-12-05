@@ -168,6 +168,10 @@ static ConfigBool       conf_wifi_recap("wifi_recap", false);
 // failed to write, so the setting never survived a reboot. The NVS key is
 // "charge_limit"; the JSON field stays "charge_limit_pct" for clients.
 static ConfigInt        conf_charge_limit("charge_limit", 0);
+// Что плата публикует о напряжениях ячеек: 0 = только дельта (max-min, мВ),
+// 1 = минимум/максимум/среднее и номер слабейшей ячейки. Полный массив 96
+// значений не уходит наружу никогда: он остаётся в RAM для расчётов.
+static ConfigInt        conf_cell_report("cell_report", 0);
 
 void initConfiguration() {
     nvsReady = preferences.begin("config", false);
@@ -216,6 +220,7 @@ void initConfiguration() {
     conf_call_num5.load();
     conf_wifi_recap.load();
     conf_charge_limit.load();
+    conf_cell_report.load();
 }
 
 void factoryReset() {
@@ -398,6 +403,12 @@ ConfigStatus setChargeLimitPct(int value) {
         return ConfigStatus::ERROR_INVALID;
     }
     return conf_charge_limit.set(value);
+}
+
+int getCellReportMode() { return conf_cell_report.get(); }
+ConfigStatus setCellReportMode(int value) {
+    if (value < 0 || value > 1) return ConfigStatus::ERROR_INVALID;
+    return conf_cell_report.set(value);
 }
 ConfigStatus setModemCallEnabled(bool value) { return conf_call_enable.set(value); }
 

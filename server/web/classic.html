@@ -1875,6 +1875,10 @@ async function boardTrips(){
     endSoc: (x.s1 >= 0 ? +x.s1 : null),
     endReason: x.r || '',
     kind: x.kind || 'trip',
+    cellDelta: (x.cd!=null?+x.cd:null),
+    cellMin: (x.cm!=null?+x.cm:null),
+    cellMax: (x.cx!=null?+x.cx:null),
+    cellWeak: (x.cw!=null?+x.cw:null),
     points: []
   })).filter(t => t.startMs > 0 && t.endMs >= t.startMs);
 }
@@ -2191,13 +2195,21 @@ async function refreshTripsScreen(){
     const per100Cell=per100!=null?'<span><span class="m-val">'+per100.toFixed(1)+'</span> кВт·ч/100</span>':'';
     const cost=costText(t);
     const costCell=cost?'<span><span class="m-val">'+cost+'</span> стоимость</span>':'';
+    // Ячейки: дельта есть всегда; минимум/номер слабой — в режиме min/max.
+    let cellStr='';
+    if(t.cellDelta!=null){
+      cellStr='<span>Ячейки: Δ'+t.cellDelta.toFixed(0)+' мВ';
+      if(t.cellMin!=null) cellStr+=' · min '+t.cellMin.toFixed(0)+' мВ';
+      if(t.cellWeak!=null) cellStr+=' · №'+t.cellWeak;
+      cellStr+='</span>';
+    }
     return '<div class="trip-item">'+
       '<div class="t-head"><span class="t-date">'+(t.kind === 'climate' ? '❄ Климат · ' : '🚗 Поездка · ')+dstr+'</span><span class="t-dur">'+fmtDur(dur)+'</span></div>'+
       '<div class="t-metrics"><span><span class="m-val">'+(t.distKm||0).toFixed(1)+'</span> км</span>'+
       spdCell+
       '<span><span class="m-val">'+kwh.toFixed(2)+'</span> кВт·ч</span>'+
       per100Cell+costCell+'</div>'+
-      '<div class="t-meta">'+(socStr?'<span>Заряд: '+socStr+'</span>':'')+routeLink+'</div>'+
+      '<div class="t-meta">'+(socStr?'<span>Заряд: '+socStr+'</span>':'')+cellStr+routeLink+'</div>'+
       track+
       '</div>';
   }).join('');

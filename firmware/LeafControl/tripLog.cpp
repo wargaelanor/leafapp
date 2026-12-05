@@ -17,6 +17,8 @@ extern void serverApiHistSample(float soc, float kw, float batt, float spd);
 #include "vehicleTypes.h"
 #include "evCanLeaf.h"
 #include "udsLeaf.h"
+#include "configuration.h"
+#include "canLeafZE1.h"
 
 // Board-side history: the phone can be closed, the board keeps counting. One
 // JSON line per finished trip / charge session in the FAT partition.
@@ -87,6 +89,31 @@ static float tripPendSoc = -1;
 static float tripKmSpeed = 0;
 static float pendingKmSpeed = 0;
 static unsigned long pendingLastMs = 0;
+// Слабейшая ячейка за поездку: минимум напряжений, замеченный в любом свежем
+// замере BMS внутри интервала. Это диагностика ВВБ — просевшая ячейка
+// видна именно под нагрузкой, поэтому значение ищется по всей поездке.
+static int tripCellMinMv = -1;
+static int tripCellWeakNo = -1;
+static int tripCellMaxDelta = -1;
+static int tripCellMaxMv = -1;
+
+// Забирает последний замер ячеек в трекинг поездки, если он снят в этой
+// поездке (группа 0x02 опрашивается раз в 30 мин и по запросу при парковке).
+static void tripNoteCellRead(unsigned long nowMs) {
+  (void)nowMs;
+  if (!evData.cellVoltagesValid || evData.cellWeakNo <= 0) return;
+  // Only readings taken while this trip was running: a value from the
+  // previous drive must not leak into this record.
+  if (evData.cellReadMs == 0 || evData.cellReadMs < tripStartMs) return;
+  if (tripCellMinMv < 0 || evData.cellMvMin < tripCellMinMv) {
+    tripCellMinMv = evData.cellMvMin;
+    tripCellWeakNo = evData.cellWeakNo;
+  }
+  if (evData.cellMvMax > tripCellMaxMv) tripCellMaxMv = evData.cellMvMax;
+  if (evData.cellDeltaMv >= 0 && evData.cellDeltaMv > tripCellMaxDelta) {
+    tripCellMaxDelta = evData.cellDeltaMv;
+  }
+}
 
 // Признак «машина живёт» для авто-записи CAN: включена, едет, климат, зарядка.
 static bool sessionActive = false;
@@ -379,12 +406,24 @@ static void finishTrip(const char* reason) {
 
   char line[200];
   // "w"/"wd"/"wn" are watt-hours (Wh), not kWh. The PWA stores Wh directly.
+  // "cd" = worst cell imbalance (mV) seen while driving; mode 1 adds "cm"
+  // (lowest cell voltage, mV), "cx" (highest) and "cw" (the weak cell's
+  // 1-based number) for pack health.
+  char cell[64] = "";
+  if (tripCellMaxDelta >= 0) {
+    if (getCellReportMode() == 1 && tripCellMinMv >= 0) {
+      snprintf(cell, sizeof(cell), ",\"cd\":%d,\"cm\":%d,\"cx\":%d,\"cw\":%d",
+               tripCellMaxDelta, tripCellMinMv, tripCellMaxMv, tripCellWeakNo);
+    } else {
+      snprintf(cell, sizeof(cell), ",\"cd\":%d", tripCellMaxDelta);
+    }
+  }
   snprintf(line, sizeof(line),
-           "{\"s\":%lu,\"e\":%lu,\"d\":%lu,\"k\":%.2f,\"w\":%.3f,\"wd\":%.3f,\"wn\":%.3f,\"s0\":%d,\"s1\":%d,\"r\":\"%s\"}",
+           "{\"s\":%lu,\"e\":%lu,\"d\":%lu,\"k\":%.2f,\"w\":%.3f,\"wd\":%.3f,\"wn\":%.3f,\"s0\":%d,\"s1\":%d,\"r\":\"%s\"%s}",
            (unsigned long)tripStartEpoch, (unsigned long)endEpoch,
            (unsigned long)(durMs / 1000UL), km, tripKwh, tripKwhDay, tripKwhNight,
            (int)(tripSocStart >= 0 ? tripSocStart : -1),
-           (int)(tripSocEnd >= 0 ? tripSocEnd : -1), reason);
+           (int)(tripSocEnd >= 0 ? tripSocEnd : -1), reason, cell);
   appendRecord(TRIPS_PATH, TRIPS_LIMIT, line);
   // На сервер отправляем независимо от файловой системы: запись создаётся
   // в памяти и уходит в очередь serverApi, даже если SPIFFS недоступен.
@@ -629,6 +668,10 @@ void tripLogTick() {
       tripMoveMs = now;
       tripOffSinceMs = 0;
       accTripMs = 0;
+      tripCellMinMv = -1;
+      tripCellWeakNo = -1;
+      tripCellMaxDelta = -1;
+      tripCellMaxMv = -1;
       saveTripToRtc(true);
       Serial.printf("[log] trip started: %.0f km, %.0f km/h, gear=%d\n",
                     (double)tripOdoStart, (double)speedKph, (int)udsData.gear);
@@ -643,6 +686,7 @@ void tripLogTick() {
     if (dtMs > 0 && dtMs < 30000UL && speedKph > 0.5f) {
       tripKmSpeed += speedKph * ((float)dtMs / 3600000.0f);
     }
+    tripNoteCellRead(now);
     if (moved || speedKph > 0.5f) {
       tripMoveMs = now;
       tripOffSinceMs = 0;
@@ -663,7 +707,13 @@ void tripLogTick() {
                    !(gearFresh && udsData.gear != 1) &&
                    !(selFresh && evData.selectorGear != 1));
     if (!moved && speedKph < 0.5f && !charging && carOff) {
-      if (tripOffSinceMs == 0) tripOffSinceMs = now;
+      if (tripOffSinceMs == 0) {
+        tripOffSinceMs = now;
+        // Short trips end before the 30-minute cells rotation ever fires.
+        // Ask for a fresh full read now: the 10 s grace below is enough for
+        // the cells group to answer and decode before finishTrip().
+        if (getCellReportMode() == 1) bmsRequestCellsNow();
+      }
     } else {
       tripOffSinceMs = 0;
     }

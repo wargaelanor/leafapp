@@ -305,6 +305,40 @@ class ApiContractTests(unittest.TestCase):
         status, result, _ = self.request("GET", "/api/fw/latest?board=bogus")
         self.assertEqual(status, 400)
 
+    def test_trip_cell_diagnostics_reach_the_list(self):
+        t = app.now()
+        with app.db_lock, app.db() as c:
+            uid = c.execute(
+                "INSERT INTO users(username,pass_hash,role,created_at) VALUES(?,?,?,?)",
+                ("cell-owner", app.hash_password("test-password"), "owner", t),
+            ).lastrowid
+            c.execute(
+                "INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                ("cell-cookie", uid, t, t + 600),
+            )
+            c.execute(
+                "INSERT INTO devices(serial,login,device_token,owner_id,status,created_at,last_seen)"
+                " VALUES(?,?,?,?,?,?,?)",
+                ("cell-board", "cell-board", "cell-board-token", uid, "active", t, t),
+            )
+        headers = {"Authorization": "Bearer cell-board-token"}
+        status, _, _ = self.request("POST", "/api/device/session", {
+            "kind": "trip", "started_at": t - 600, "ended_at": t,
+            "duration_s": 600, "distance_km": 12.5, "energy_kwh": 2.1,
+            "soc_start": 90, "soc_end": 84,
+            "cell_delta_mv": 180, "cell_min_mv": 3910,
+            "cell_max_mv": 4090, "cell_weak_no": 37}, headers)
+        self.assertEqual(status, 200)
+
+        auth = {"Cookie": "leaf_session=cell-cookie"}
+        status, trips, _ = self.request("GET", "/api/trips", headers=auth)
+        self.assertEqual(status, 200)
+        mine = [x for x in trips if x.get("cd") is not None]
+        self.assertEqual(len(mine), 1)
+        rec = mine[0]
+        self.assertEqual((rec["cd"], rec["cm"], rec["cx"], rec["cw"]),
+                         (180, 3910, 4090, 37))
+
     def test_device_firmware_endpoints(self):
         import hashlib
         status, result, _ = self.request("GET", "/api/device/fw/latest?board=t2can")

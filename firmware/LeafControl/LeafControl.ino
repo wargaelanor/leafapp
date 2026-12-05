@@ -2077,6 +2077,21 @@ void handleCellVoltages(const uint16_t* mv, uint8_t count) {
   if (!mv || count == 0 || count > 96) return;
   for (uint8_t i = 0; i < count; i++) evData.cellMv[i] = mv[i];
   evData.cellVoltagesValid = count == 96;
+  // Aggregates: the weakest cell number is the diagnostic value (a single
+  // lagging cell out of 96 points at degradation), the mean tracks capacity.
+  uint16_t lo = mv[0], hi = mv[0];
+  uint8_t loIdx = 0;
+  uint32_t sum = 0;
+  for (uint8_t i = 0; i < count; i++) {
+    if (mv[i] < lo) { lo = mv[i]; loIdx = i; }
+    if (mv[i] > hi) hi = mv[i];
+    sum += mv[i];
+  }
+  evData.cellMvMin = lo;
+  evData.cellMvMax = hi;
+  evData.cellMvAvg = (int)(sum / count);
+  evData.cellWeakNo = loIdx + 1;   // 1-based, matches LeafSpy cell numbering
+  evData.cellReadMs = millis();
 }
 
 // 0x421 — селектор КПП. Пассивный широковещательный кадр, поэтому доверять

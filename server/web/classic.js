@@ -1060,6 +1060,13 @@
       <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:10px">${t}
         <input data-text="${k}" type="${type || 'text'}" value="${String(value === undefined || value === null ? '' : value).replace(/"/g, '&quot;')}" placeholder="${ph || ''}" style="${inputStyle}">
       </label>`;
+    const selectField = (k, t, options, value, hint) => `
+      <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:10px">${t}
+        <select data-sel="${k}" style="${inputStyle}">
+          ${options.map(([v, l]) => `<option value="${v}" ${String(value) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+        ${hint ? `<span style="font-size:11px">${hint}</span>` : ''}
+      </label>`;
 
     fields.innerHTML =
       card('Режим работы', 'Как плата связана с интернетом и сервером.',
@@ -1093,7 +1100,11 @@
       card('Дополнительно', 'Редко нужные функции.',
         boolRow('locking', 'Блокировка кнопок', 'запрет команд, если выключено') +
         boolRow('uds', 'Расширенная диагностика', 'UDS-запросы VCM/BCM/ABS/TMI') +
-        boolRow('uds_tpms', 'TPMS', 'если установлен модуль давления'));
+        boolRow('uds_tpms', 'TPMS', 'если установлен модуль давления') +
+        selectField('cell_report', 'Ячейки батареи в поездке',
+          [[0, 'Только дельта (max−min, мВ)'], [1, 'Мин/макс + номер слабой ячейки']],
+          cfg.cell_report !== undefined ? cfg.cell_report : 0,
+          'номер слабой ячейки — для диагностики ВВБ; опрос ячеек чуть дороже по трафику'));
 
     $('#cfg-name').value = meta.login ? '' : '';
     try {
@@ -1109,6 +1120,7 @@
         if (el.value !== '') jobs.push([el.dataset.num, Number(el.value)]);
       });
       $$('#cfg-fields [data-bool]').forEach(el => jobs.push([el.dataset.bool, el.checked ? 1 : 0]));
+      $$('#cfg-fields [data-sel]').forEach(el => jobs.push([el.dataset.sel, Number(el.value)]));
       $$('#cfg-fields [data-text]').forEach(el => {
         if (el.value) jobs.push([el.dataset.text, el.value]);
       });

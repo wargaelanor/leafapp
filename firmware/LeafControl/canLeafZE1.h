@@ -171,6 +171,7 @@ uint8_t bmsRequestedGroupId();
 uint32_t bmsCooldownLeftSec();
 // Ask all BMS groups right away (used after a wake/command sequence).
 void bmsRequestImmediateBurst();
+void bmsRequestCellsNow();
 
 // The OEM TCU keeps sending 0x56E "86 00 0A 00" about once per second while a
 // remote climate session is running. Calling this from loop() while a remote

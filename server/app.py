@@ -2173,6 +2173,13 @@ class Api(BaseHTTPRequestHandler):
                 "s1": r["soc_end"] if r["soc_end"] is not None else -1,
                 "r": "server",
                 "kind": r["kind"],
+                # Cell diagnostics of the drive (board report modes):
+                # cd = worst imbalance mV, cm/cx = lowest/highest cell mV,
+                # cw = the weak cell's 1-based number.
+                "cd": meta.get("cell_delta_mv"),
+                "cm": meta.get("cell_min_mv"),
+                "cx": meta.get("cell_max_mv"),
+                "cw": meta.get("cell_weak_no"),
                 # Mistimed board fragment: its telemetry is drawn after an
                 # offset so the chart is not empty for the first part of a
                 # continuous drive.

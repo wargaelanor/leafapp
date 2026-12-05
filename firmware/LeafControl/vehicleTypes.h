@@ -40,6 +40,12 @@ struct EvBatteryData {
     int cellDeltaMv = -1;         // max-min cell voltage, mV (-1 = not available)
     uint16_t cellMv[96] = {0};    // BMS group 0x02: individual cell voltages
     bool cellVoltagesValid = false;
+    // Aggregates derived from the last full cell read (never the raw array).
+    int cellMvMin = -1;           // lowest cell, mV
+    int cellMvMax = -1;           // highest cell, mV
+    int cellMvAvg = -1;           // mean, mV
+    int cellWeakNo = -1;          // 1-based number of the weakest cell
+    unsigned long cellReadMs = 0; // millis() of the last full 96-cell read
     uint32_t odometerKm = 0;      // total distance, 0x5C5 bytes 1..3
     char vin[18] = {0};           // ISO-TP 0x797/0x79A service 0x21 0x81
 

@@ -115,6 +115,11 @@ ConfigStatus setModem7670Pass(const char* value);
 bool getModem7670Gps();
 ConfigStatus setModem7670Gps(bool value);
 
+// Что публикуется о напряжениях ячеек: 0 = только дельта, 1 = min/max/avg +
+// номер слабейшей ячейки.
+int getCellReportMode();
+ConfigStatus setCellReportMode(int value);
+
 // Лимит трафика SIM в МБ за календарный месяц (0 = без лимита).
 int getSimTrafficLimitMb();
 ConfigStatus setSimTrafficLimitMb(int value);
