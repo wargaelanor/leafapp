@@ -305,6 +305,32 @@ class ApiContractTests(unittest.TestCase):
         status, result, _ = self.request("GET", "/api/fw/latest?board=bogus")
         self.assertEqual(status, 400)
 
+    def test_device_firmware_endpoints(self):
+        import hashlib
+        status, result, _ = self.request("GET", "/api/device/fw/latest?board=t2can")
+        self.assertEqual(status, 200)
+        if not result.get("ok"):
+            self.skipTest("no firmware images in this checkout")
+        name = result["file"]
+        full = os.path.join(app.WEB_DIR, "fw", name)
+        with open(full, "rb") as handle:
+            want = hashlib.sha256(handle.read()).hexdigest()
+        self.assertEqual(result["sha256"], want)
+        # The modem has no TLS/SNI: the board must get a plain-HTTP device URL.
+        self.assertTrue(result["url"].startswith("http://"))
+        self.assertIn("/api/device/fw/download", result["url"])
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+        conn.request("GET", "/api/device/fw/download?board=t2can")
+        response = conn.getresponse()
+        raw = response.read()
+        self.assertEqual(response.status, 200)
+        conn.close()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), want)
+
+        status, _, _ = self.request("GET", "/api/device/fw/latest?board=bogus")
+        self.assertEqual(status, 400)
+
     def test_sync_passes_battery_fields_to_status(self):
         status, enrolled, _ = self.request("POST", "/api/device/enroll", {
             "serial": "batt-serial", "login": "batt-board", "fw": "215"})

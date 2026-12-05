@@ -10,6 +10,7 @@
 #include <lwip/inet.h>
 #include <lwip/dns.h>
 
+#include "boardConfig.h"
 #include "canLeafZE1.h"
 #include "evCanLeaf.h"
 #include "tripLog.h"
@@ -20,6 +21,8 @@
 #include "simTraffic.h"
 #include <Update.h>
 #include <esp_ota_ops.h>
+#include <strings.h>
+#include <mbedtls/sha256.h>
 #include "configuration.h"
 #include "serverCa.h"
 
@@ -1079,7 +1082,58 @@ static char otaStat[56] = "";
 
 // Скачивает .bin с сервера и прошивает плату, затем перезагружается.
 // Проверяет код ответа и длину: битый или неполный файл в flash не пишется.
-static bool flashFromUrl(const char* url) {
+// sha256Hex may be "" (no check) — it is mandatory for plain HTTP downloads,
+// where TLS cannot guarantee the bytes.
+static bool flashFromUrl(const char* url, const char* sha256Hex = "");
+
+// Server-side firmware update for the net build: ask the server which image is
+// current and flash it. Runs in loop() context (the caller has already sent
+// its HTTP response), because the download blocks and ends in a reboot.
+// Returns true when the transfer started; on any failure the board simply
+// keeps running the current image.
+bool serverApiFirmwareUpdateNow() {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[srv] fw: no wifi, cannot check for updates");
+    return false;
+  }
+  String resp;
+  String path = String("/api/fw/latest?board=") + BOARD_SHORT;
+  int code = request("GET", path, nullptr, resp, 6000);
+  if (code != 200) {
+    Serial.printf("[srv] fw: latest check -> %d\n", code);
+    return false;
+  }
+  char url[160];
+  if (!jsonString(resp, "\"url\"", url, sizeof(url))) {
+    Serial.println("[srv] fw: no url in response");
+    return false;
+  }
+  char name[64];
+  if (jsonString(resp, "\"name\"", name, sizeof(name)) &&
+      !strcmp(name, leafFwVersion)) {
+    Serial.printf("[srv] fw: already on %s\n", name);
+    return false;
+  }
+  char sha[80] = "";
+  jsonString(resp, "\"sha256\"", sha, sizeof(sha));
+  Serial.printf("[srv] fw: updating from %s\n", url);
+  flashFromUrl(url, sha);
+  return true;
+}
+
+static bool flashFromUrl(const char* url, const char* sha256Hex) {
+  bool wantHash = sha256Hex && sha256Hex[0] && strlen(sha256Hex) == 64;
+  if (!wantHash && !strncmp(url, "http://", 7)) {
+    // A plain-HTTP download without a digest is unverifiable: refuse it.
+    snprintf(otaStat, sizeof(otaStat), "nohash");
+    Serial.println("[srv] ota: plain download without sha256, refuse");
+    return false;
+  }
+  mbedtls_sha256_context sha;
+  if (wantHash) {
+    mbedtls_sha256_init(&sha);
+    mbedtls_sha256_starts(&sha, 0);
+  }
   auto stat = [](const char* fmt, int v) {
     char buf[56];
     snprintf(buf, sizeof(buf), fmt, v);
@@ -1184,10 +1238,12 @@ static bool flashFromUrl(const char* url) {
   while (cli->connected() || cli->available()) {
     size_t n = cli->readBytes(buf, sizeof(buf));
     if (n) {
+      if (wantHash) mbedtls_sha256_update(&sha, buf, n);
       if (Update.write(buf, n) != n) {
         stat("write%u", (int)total);
         Update.abort();
         cli->stop();
+        if (wantHash) mbedtls_sha256_free(&sha);
         return false;
       }
       total += n;
@@ -1203,7 +1259,24 @@ static bool flashFromUrl(const char* url) {
     snprintf(otaStat, sizeof(otaStat), "short%u/%ld", (unsigned)total, contentLen);
     Serial.printf("[srv] ota: %s\n", otaStat);
     Update.abort();
+    if (wantHash) mbedtls_sha256_free(&sha);
     return false;
+  }
+  // Verify the digest before the image can become active: over plain HTTP
+  // (the modem path) TLS cannot vouch for the bytes.
+  if (wantHash) {
+    uint8_t digest[32];
+    mbedtls_sha256_finish(&sha, digest);
+    mbedtls_sha256_free(&sha);
+    char hex[65];
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    if (strcasecmp(hex, sha256Hex) != 0) {
+      snprintf(otaStat, sizeof(otaStat), "badhash");
+      Serial.printf("[srv] ota: sha256 mismatch got=%s want=%s\n", hex, sha256Hex);
+      Update.abort();
+      return false;
+    }
+    Serial.println("[srv] ota: sha256 ok");
   }
   if (!Update.end(true)) {
     stat("end%u", (int)total);
@@ -1519,9 +1592,11 @@ static bool syncRequest() {
       // Прошивка живёт в сетевом потоке: она качает файл и перезагружает плату.
       if (!strcmp(cmd.name, "fw_update")) {
         char url[160];
+        char sha[80] = "";
+        jsonString(cmd.args, "\"sha256\"", sha, sizeof(sha));
         if (jsonString(cmd.args, "\"url\"", url, sizeof(url))) {
           Serial.printf("[srv] ota: %s\n", url);
-          flashFromUrl(url);
+          flashFromUrl(url, sha);
         }
         portENTER_CRITICAL(&mboxMux);
         if (outNackCount < 6) outNack[outNackCount++] = cmd.id;

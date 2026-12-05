@@ -207,6 +207,79 @@ CREATE TABLE IF NOT EXISTS maintenance (
 
 # ---------------------------------------------------------------- утилиты
 
+FW_NAME_PATTERNS = {
+    "TCALL": (r"^fr-tcall\.(\d+)\.bin$", r"^tcall-(\d+)\.bin$"),
+    "T2CAN": (r"^fr-2can\.(\d+)(?:_nui)?\.bin$", r"^t2can-(\d+)\.bin$"),
+    "CMD": (r"^fr-2can\.(\d+)(?:_nui)?\.bin$", r"^t2can-(\d+)\.bin$"),
+}
+
+_fw_cache = {}
+
+
+def fw_latest_name(board: str):
+    """ newest firmware file name for a board, cached by (name, mtime, size)."""
+    fw_dir = os.path.join(WEB_DIR, "fw")
+    if not os.path.isdir(fw_dir):
+        return None
+    patterns = FW_NAME_PATTERNS.get(board.upper(), FW_NAME_PATTERNS["CMD"])
+    best = None
+    for name in os.listdir(fw_dir):
+        low = name.lower()
+        for idx, pat in enumerate(patterns):
+            m = re.fullmatch(pat, low)
+            if not m:
+                continue
+            nui = "_nui" in low
+            key = (int(m.group(1)), -idx, 1 if nui else 0)
+            if best is None or key > best[0]:
+                best = (key, name)
+            break
+    if best is None:
+        return None
+    full = os.path.join(fw_dir, best[1])
+    try:
+        stat = os.stat(full)
+    except OSError:
+        return None
+    stamp = (best[1], stat.st_mtime_ns, stat.st_size)
+    hit = _fw_cache.get("latest")
+    if hit and hit[0] == stamp:
+        return hit[1]
+    _fw_cache["latest"] = (stamp, best[1])
+    return best[1]
+
+
+def fw_sha256(path: str) -> str:
+    """Image digest for the board: GSM downloads have no TLS, so integrity
+    must be checked before flashing. Cached by (mtime, size)."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return ""
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    hit = _fw_cache.get(path)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    value = digest.hexdigest()
+    _fw_cache[path] = (stamp, value)
+    return value
+
+
+def plain_fw_url(handler, board: str) -> str:
+    """Download URL for the board. The modem cannot do TLS with SNI, so the
+    GSM path uses plain HTTP on the device port of the host that asked."""
+    host = handler.headers.get("Host") or ""
+    host = host.split(":")[0]
+    if not host:
+        return SERVER_BASE + "/api/device/fw/download?board=" + board
+    return "http://%s:%d/api/device/fw/download?board=%s" % (
+        host, PLAIN_STATE["port"] or 8090, board)
+
+
 def now() -> int:
     return int(time.time())
 
@@ -1053,10 +1126,12 @@ class Api(BaseHTTPRequestHandler):
                 return self.json(200, {"ok": True})
             if path.startswith("/static/"):
                 return self.serve_static(path[len("/static/"):])
-            if path == "/api/fw/latest" and method == "GET":
+            if path in ("/api/fw/latest", "/api/device/fw/latest") and method == "GET":
                 # Последняя прошивка для платы. Имена: FR-2can.N (классический UI)
                 # и FR-2can.N_nui (новый UI); старые t2can-N тоже принимаем.
                 # При равном номере _nui приоритетнее.
+                # /api/device/fw/latest — тот же ответ для платы: он проходит и
+                # по plain-порту 8090, куда ходит модем без TLS.
                 board = (q.get("board") or "CMD").upper()
                 if board not in ("TCALL", "T2CAN", "CMD"):
                     return self.err(400, "unknown board")
@@ -1086,7 +1161,7 @@ class Api(BaseHTTPRequestHandler):
                 full = os.path.join(fw_dir, name)
                 ver = str(best[0][0])
                 suffix = "_nui" if "_nui" in name.lower() else ""
-                return self.json(200, {
+                body = {
                     "ok": True,
                     "board": board,
                     "version": ver,
@@ -1094,7 +1169,31 @@ class Api(BaseHTTPRequestHandler):
                     "file": name,
                     "url": SERVER_BASE + "/fw/" + name,
                     "size": os.path.getsize(full),
-                }, cors)
+                    "sha256": fw_sha256(full),
+                }
+                if path == "/api/device/fw/latest":
+                    # The modem has no TLS/SNI: give the board a plain-HTTP
+                    # URL on this server's device port so GSM downloads work.
+                    body["url"] = plain_fw_url(self, board)
+                return self.json(200, body, cors)
+
+            if path == "/api/device/fw/download" and method == "GET":
+                # Binary image for the board. Lives under /api/device/ so the
+                # plain HTTP port (modem path without TLS) serves it too.
+                board = (q.get("board") or "CMD").upper()
+                if board not in ("TCALL", "T2CAN", "CMD"):
+                    return self.err(400, "unknown board")
+                name = fw_latest_name(board)
+                if not name:
+                    return self.err(404, "no firmware")
+                full = os.path.join(WEB_DIR, "fw", name)
+                try:
+                    with open(full, "rb") as f:
+                        data = f.read()
+                except OSError:
+                    return self.err(404, "no firmware")
+                return self._send(200, data, "application/octet-stream",
+                                  {"Content-Disposition": "attachment; filename=" + name})
 
             if path == "/api/app/latest" and method == "GET":
                 local_apk = os.path.join(WEB_DIR, "app.apk")
@@ -3057,11 +3156,13 @@ class Api(BaseHTTPRequestHandler):
             if not name.lower().endswith(".bin") or not os.path.isfile(full):
                 return self.err(404, "firmware not found")
             url = SERVER_BASE + "/fw/" + name
+            sha = fw_sha256(full)
             with db_lock, db() as c:
                 cur = c.execute(
                     "INSERT INTO commands(device_id,user_id,name,args,status,created_at) VALUES(?,?,?,?,?,?)",
                     (dev["id"], u_ctx["id"], "fw_update",
-                     json.dumps({"url": url}, ensure_ascii=False), "queued", now()),
+                     json.dumps({"url": url, "sha256": sha}, ensure_ascii=False),
+                     "queued", now()),
                 )
                 cid = cur.lastrowid
                 log_event(c, dev["id"], "fw_update_queued", {"file": name, "by": u_ctx["username"]})

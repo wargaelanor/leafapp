@@ -1,6 +1,7 @@
 # Generates webapp_html.h from the PWA (index.html + pictures + fonts) for ESP32 PROGMEM.
 # Usage: powershell -File tools/mkwebapp.ps1 [-Out <path\to\webapp_html.h>]
-param([string]$Out, [ValidateSet('t2can','tcall')][string]$Board = 't2can')
+param([string]$Out, [ValidateSet('t2can','tcall')][string]$Board = 't2can',
+      [ValidateSet('full','net')][string]$Profile = 'full')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
@@ -8,7 +9,13 @@ $root = Split-Path -Parent $PSScriptRoot
 $app = if (Test-Path (Join-Path $root 'index.html')) { $root } else { Join-Path $root 'leafapp' }
 if (-not $Out) { $Out = Join-Path $root 'firmware\LeafControl\webapp_html.h' }
 
-$html = [System.IO.File]::ReadAllText((Join-Path $app 'index.html'), [System.Text.Encoding]::UTF8)
+# The net profile ships only net.html: no PWA, no pictures, no fonts. The
+# board is reachable from the internet through the server, so the local page
+# stays a plain form with buttons and a firmware-update action.
+if ($Profile -eq 'net') {
+  $app = $root
+}
+$html = [System.IO.File]::ReadAllText((Join-Path $app $(if ($Profile -eq 'net') { 'net.html' } else { 'index.html' })), [System.Text.Encoding]::UTF8)
 
 # Demo mode is a showcase for the PWA on the web only: strip it from the copy
 # that lives in the board's flash (it costs space and is never used there).
@@ -26,10 +33,14 @@ if ($html -match '\)"rawliteral') { throw 'index.html contains rawliteral termin
 $html = [regex]::Replace($html, '(?m)^[ \t]+', '')
 $html = [regex]::Replace($html, '(?m)^\r?\n', '')
 
-# Vehicle picture: the measured 660x367 PNG.
+# Vehicle picture: the measured 660x367 PNG. The net profile has no picture.
 $imgFile = 'leaf.png'; $imgType = 'image/png'
-if (-not (Test-Path (Join-Path $app $imgFile))) { throw "missing $imgFile" }
-$img = [System.IO.File]::ReadAllBytes((Join-Path $app $imgFile))
+if ($Profile -eq 'net') {
+  $img = [byte[]]@()
+} else {
+  if (-not (Test-Path (Join-Path $app $imgFile))) { throw "missing $imgFile" }
+  $img = [System.IO.File]::ReadAllBytes((Join-Path $app $imgFile))
+}
 $hex = for ($i = 0; $i -lt $img.Length; $i++) {
   if ($i % 16 -eq 0) { "`n  " } else { ' ' }
   '0x{0:x2},' -f $img[$i]
@@ -51,12 +62,13 @@ $gzHex = for ($i = 0; $i -lt $gzBytes.Length; $i++) {
 }
 
 # Lightweight page (/lite): a few kilobytes, no images, no service worker. It is
-# the entry point when the link is too poor for the full app.
-$litePath = Join-Path $app 'lite.html'
+# the entry point when the link is too poor for the full app. The net profile
+# has no separate lite page: net.html is the only page.
+$litePath = if ($Profile -eq 'net') { '' } else { Join-Path $app 'lite.html' }
 $liteHtml = ''
 $liteGzBytes = @()
 $liteGzHex = @()
-if (Test-Path $litePath) {
+if ($litePath -and (Test-Path $litePath)) {
     $liteHtml = [System.IO.File]::ReadAllText($litePath, [System.Text.Encoding]::UTF8)
     $liteHtml = [regex]::Replace($liteHtml, '(?m)^[ \t]+', '')
     $liteHtml = [regex]::Replace($liteHtml, '(?m)^\r?\n', '')
@@ -92,11 +104,13 @@ $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine('#include <Arduino.h>')
 [void]$sb.AppendLine()
 # T-Call (4 MB) must fit two OTA slots: embed only the gzip copies, no raw HTML.
-if ($Board -eq 'tcall') {
+# The net profile does the same: the page is small, gzip is enough for the
+# board's own access point, and the saved raw copy goes into the OTA headroom.
+if ($Board -eq 'tcall' -or $Profile -eq 'net') {
     [void]$sb.AppendLine('#define WEBAPP_GZ_ONLY 1')
     [void]$sb.AppendLine('static const char INDEX_HTML[] PROGMEM = "";')
 }
-if ($Board -ne 'tcall') {
+if ($Board -ne 'tcall' -and $Profile -ne 'net') {
     [void]$sb.AppendLine('static const char INDEX_HTML[] PROGMEM = R"rawliteral(')
     [void]$sb.Append($html)
     [void]$sb.AppendLine(')rawliteral";')
@@ -128,7 +142,7 @@ if ($liteHtml) {
 # The T-Call has only 4 MB of flash: drop the overlays and fonts there and let
 # the page fall back to system fonts / no layers. Saves ~260 KB.
 $assets = [ordered]@{}
-if ($Board -ne 'tcall') {
+if ($Board -ne 'tcall' -and $Profile -ne 'net') {
     $assets = [ordered]@{
         'car-lights.png'           = 'image/png'
         'car-cable.png'            = 'image/png'

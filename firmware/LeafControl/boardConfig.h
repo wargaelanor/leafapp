@@ -115,4 +115,17 @@
 
 #endif
 
+// -------------------------------------------------------------------------
+// Build profile: orthogonal to the board. One codebase, two builds.
+//   full (default)  -> rich PWA + developer endpoints (CAN log, probes, CLI)
+//   net             -> minimal internet page (net.html) only: plain buttons and
+//                      fields, no animations, no developer functions, firmware
+//                      update through the server. Wi-Fi + GSM + calls stay on.
+// The CAN command whitelist is deliberately NOT touched by this flag: both
+// profiles transmit exactly the same verified frames.
+// -------------------------------------------------------------------------
+#ifndef LEAF_PROFILE_NET
+#define LEAF_PROFILE_NET 0
+#endif
+
 #endif

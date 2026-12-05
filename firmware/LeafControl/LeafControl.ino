@@ -637,11 +637,19 @@ void handleSetupInfo() {
 
 void handleRootEntry() {
   if (!setupDone()) { handleSetup(); return; }
+#if LEAF_PROFILE_NET
+  // Net build: there is exactly one page, no lite/full switch.
+  handleRoot();
+#else
   // Вид страницы выбирает пользователь и он запоминается в NVS; режим связи
   // на это больше не влияет.
   if (getUiLite()) handleLite();
   else handleRoot();
+#endif
 }
+
+// Defined near the OTA handlers; the net page posts /fw_update to it.
+void handleServerFirmwareUpdate();
 
 // /ui?mode=lite|full вЂ” remembers the choice in NVS so it survives a reboot.
 void handleUiSwitch() {
@@ -826,7 +834,8 @@ void handleApiStatus() {
       "\"spd\":%.1f,\"obc\":%d,\"qc\":%lu,\"l1l2\":%lu,\"motor\":%.0f,\"swa\":%.0f,"
       "\"brake\":%d,\"accel\":%d,\"eco\":%d,\"pedal\":%d,\"ac\":%d,\"rh\":%d,"
       "\"tpms\":[%.0f,%.0f,%.0f,%.0f],\"tpmsok\":%d,\"rq\":%lu,\"rs\":%lu},"
-    "\"gps\":{\"lat\":%.5f,\"lon\":%.5f,\"age\":%lu}}",
+    "\"gps\":{\"lat\":%.5f,\"lon\":%.5f,\"age\":%lu},"
+    "\"server_age\":%ld}",
     LEAF_FIRMWARE_VERSION, LEAF_FIRMWARE_DESCRIPTION, BOARD_NAME,
     currentSOC, cabinTemp, (isChargingNow || tripLogIsCharging()) ? 1 : 0, chargerStateStr(currentChargerState),
     isHvacOn ? 1 : 0, (int)lockState, currentSetpoint, currentFanSpeed,
@@ -889,7 +898,8 @@ void handleApiStatus() {
     (int)udsData.tpmsSeen,
     (unsigned long)udsData.reqCount, (unsigned long)udsData.respCount,
     gpsValid ? gLat : 0.0, gpsValid ? gLon : 0.0,
-    (unsigned long)(gpsValid ? gAge / 1000UL : 0UL));
+    (unsigned long)(gpsValid ? gAge / 1000UL : 0UL),
+    (long)(serverApiLastOkMs() ? (millis() - serverApiLastOkMs()) / 1000UL : -1L));
   if (jsonLength < 0 || (size_t)jsonLength >= sizeof(json)) {
     Serial.printf("[status] JSON overflow: required=%d capacity=%u\n", jsonLength, (unsigned)sizeof(json));
     server.send(500, "application/json", "{\"error\":\"status_too_large\"}");
@@ -1230,6 +1240,21 @@ void handleCanLogDownload() {
 
 // ---------- OTA ----------
 bool otaInProgress = false;
+
+// Deferred "update from the server" request from the net page. The download
+// runs in loop() after the HTTP response has been flushed: flashFromUrl()
+// blocks and reboots the board, so it must not run inside the handler.
+static unsigned long serverFwUpdateAtMs = 0;
+
+void handleServerFirmwareUpdate() {
+  if (otaInProgress || serverFwUpdateAtMs != 0) {
+    server.send(409, "application/json", "{\"error\":\"busy\"}");
+    return;
+  }
+  serverFwUpdateAtMs = millis() + 1500UL;
+  server.send(200, "application/json", "{\"ok\":true,\"note\":\"downloading\"}");
+}
+
 // Last time an upload chunk arrived. The supervisor uses it to break out of a
 // dead transfer: when a client vanishes mid-upload the web server can keep the
 // main loop blocked for 10-12 minutes waiting on the half-open socket, and the
@@ -1628,6 +1653,7 @@ void handleApiConfigGet() {
   out.reserve(900);
   out += "{\"fw\":\""; out += LEAF_FIRMWARE_VERSION;
   out += "\",\"board\":\""; out += BOARD_NAME;
+  out += "\",\"server_base\":\""; out += serverApiBase();
   out += "\",\"remote_mode\":"; out += String((int)getRemoteTransport());
   out += ",\"wifi_ssid\":\""; out += getWifiSSID();
   out += "\",\"wifi_password_set\":"; out += strlen(getWifiPassword()) > 0 ? "true" : "false";
@@ -1701,6 +1727,13 @@ void handleApiConfigSave() {
   }
 
   if (jsonStr(body, "wifi_ssid", s)) { s.trim(); setWifiSSID(s.c_str()); }
+  if (jsonStr(body, "server_base", s)) {
+    s.trim();
+    if (s.length() > 0) {
+      if (s.endsWith("/")) s.remove(s.length() - 1);
+      serverApiSetBase(s.c_str());
+    }
+  }
   if (jsonStr(body, "wifi_password", s) && s.length() > 0) setWifiPassword(s.c_str());
   if (jsonStr(body, "wifi_ssid2", s)) { s.trim(); setWifiSSID2(s.c_str()); }
   if (jsonStr(body, "wifi_password2", s) && s.length() > 0) setWifiPassword2(s.c_str());
@@ -2693,6 +2726,7 @@ void setup() {
   xTaskCreatePinnedToCore(loopWatchdogTask, "loop-wd", 3072, nullptr, 1, nullptr, 0);
 
   server.on("/", handleRootEntry);
+#if !LEAF_PROFILE_NET
       server.on("/app", handleRoot);
       server.on("/ui", HTTP_POST, handleUiSwitch);
       server.on("/lite", handleLite);
@@ -2703,6 +2737,7 @@ server.on("/leaf.png", handleLeafImg);
 for (size_t i = 0; i < WEBAPP_ASSET_COUNT; i++) {
   server.on(WEBAPP_ASSETS[i].path, HTTP_GET, handleWebAppImage);
 }
+#endif
       server.on("/api/status", handleApiStatus);
       server.on("/api/config", HTTP_GET, handleApiConfigGet);
       server.on("/api/config", HTTP_POST, handleApiConfigSave);
@@ -2817,6 +2852,11 @@ void loop() {
     lastLoopTickMs = nowTick;
   }
   static uint16_t lastPublishedHvacMinutes = 0;
+  // Deferred server firmware update from the net page (see handleServerFirmwareUpdate).
+  if (serverFwUpdateAtMs != 0 && (long)(millis() - serverFwUpdateAtMs) >= 0) {
+    serverFwUpdateAtMs = 0;
+    if (!otaInProgress) serverApiFirmwareUpdateNow();
+  }
   // Signed compare handles millis() wraparound; no reboot during OTA upload
   if (rebootPendingAt != 0 && !otaInProgress && (long)(millis() - rebootPendingAt) >= 0) {
     Serial.println("### Rebooting after settings save ###");

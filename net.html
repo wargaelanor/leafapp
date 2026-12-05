@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Leaf Control</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--text:#22262b;--muted:#6f7780;--line:#e3e6ea;--accent:#0077ac;--ok:#2e7d32;--err:#c62828}
+@media (prefers-color-scheme: dark){:root{--bg:#0b0e11;--card:#161a1f;--text:#e8ecf1;--muted:#8f99a3;--line:#252b33;--accent:#4aa8d8;--ok:#7cc47f;--err:#ef8a80}}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;padding:12px;max-width:520px;margin:0 auto}
+h1{font-size:16px;margin-bottom:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row button{flex:1 1 45%}
+button{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:8px;padding:12px;font:inherit;font-size:14px;cursor:pointer}
+button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.45}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.grid div{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.grid b{display:block;font-size:15px}
+.grid span{font-size:11px;color:var(--muted)}
+label{display:block;font-size:12px;color:var(--muted);margin:8px 0 2px}
+input{width:100%;padding:8px;font:inherit;font-size:14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text)}
+.msg{font-size:12px;min-height:16px;margin-top:6px;color:var(--muted)}
+.msg.bad{color:var(--err)}
+.msg.good{color:var(--ok)}
+#upd{font-size:11px;color:var(--muted)}
+</style>
+</head>
+<body>
+<h1>Leaf Control <span id="upd">подключение…</span></h1>
+
+<div class="card">
+  <div class="grid">
+    <div><b id="soc">—</b><span>заряд, %</span></div>
+    <div><b id="range">—</b><span>запас, км</span></div>
+    <div><b id="power">—</b><span>мощность, кВт</span></div>
+    <div><b id="btemp">—</b><span>батарея, °C</span></div>
+    <div><b id="state">—</b><span>состояние</span></div>
+    <div><b id="net">—</b><span>связь с сервером</span></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <button id="b-hvac">Климат</button>
+    <button id="b-charge">Зарядить</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button id="b-lock">Закрыть</button>
+    <button id="b-lights">Свет</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button id="b-refresh">Обновить</button>
+    <button id="b-fw">Прошивка с сервера</button>
+  </div>
+  <div class="msg" id="msg">—</div>
+</div>
+
+<div class="card">
+  <label>Адрес сервера</label>
+  <input id="f-base" autocomplete="off" spellcheck="false">
+  <label>Wi-Fi (домашняя сеть)</label>
+  <input id="f-ssid" autocomplete="off" placeholder="имя сети">
+  <input id="f-pass" type="password" autocomplete="off" placeholder="пароль (пусто — не менять)">
+  <label>APN сотовой сети (пусто — по SIM)</label>
+  <input id="f-apn" autocomplete="off">
+  <label>Лимит трафика SIM, МБ/мес (0 — без лимита)</label>
+  <input id="f-simlimit" inputmode="numeric">
+  <div class="row" style="margin-top:10px">
+    <button id="b-save">Сохранить</button>
+  </div>
+  <div class="msg" id="msg2">—</div>
+</div>
+
+<script>
+'use strict';
+var S = {};
+
+function fmt(v, d){ return (v === null || v === undefined || v < 0) ? '—' : v.toFixed(d === undefined ? 1 : d); }
+function msg(el, text, kind){
+  var e = document.getElementById(el);
+  e.textContent = text;
+  e.className = 'msg' + (kind ? ' ' + kind : '');
+}
+
+function render(){
+  document.getElementById('soc').textContent = S.soc >= 0 ? Math.round(S.soc) : '—';
+  document.getElementById('range').textContent = S.irange >= 0 ? S.irange : '—';
+  document.getElementById('power').textContent = fmt(S.power);
+  document.getElementById('btemp').textContent = fmt(S.btemp);
+  document.getElementById('state').textContent = S.charging ? 'зарядка'
+    : (S.hvac ? 'климат' : (S.on === 1 ? 'включён' : 'покой'));
+  document.getElementById('net').textContent = S.server_age === undefined ? '—'
+    : (S.server_age < 0 ? 'нет связи' : S.server_age + ' с');
+  var hv = document.getElementById('b-hvac');
+  hv.textContent = S.hvac ? 'Выкл климат' : 'Климат';
+  hv.classList.toggle('on', !!S.hvac);
+  var ch = document.getElementById('b-charge');
+  ch.textContent = S.charging ? 'Идёт зарядка' : 'Зарядить';
+  ch.disabled = !!S.charging;
+  document.getElementById('b-lock').textContent = S.lock === 0 ? 'Открыто' : 'Закрыть';
+}
+
+function poll(){
+  fetch('/api/status', {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(j){
+    S = j;
+    render();
+    document.getElementById('upd').textContent = 'обновлено сейчас';
+  }).catch(function(){
+    document.getElementById('upd').textContent = 'нет связи с платой';
+  });
+}
+
+function post(url, el, okText){
+  msg(el, 'выполняется…');
+  fetch(url, {method:'POST', cache:'no-store'}).then(function(r){
+    if(!r.ok && r.status !== 303 && r.status !== 200){ msg(el, 'ошибка ' + r.status, 'bad'); return; }
+    msg(el, okText, 'good');
+    setTimeout(poll, 1500);
+  }).catch(function(){ msg(el, 'команда не отправлена', 'bad'); });
+}
+
+document.getElementById('b-hvac').onclick = function(){
+  post(S.hvac ? '/hvac_off' : '/hvac_on?setpoint=22&minutes=15', 'msg', 'отправлено');
+};
+document.getElementById('b-charge').onclick = function(){ post('/charge_on', 'msg', 'зарядка начата'); };
+document.getElementById('b-lock').onclick = function(){ post(S.lock === 0 ? '/lock' : '/unlock', 'msg', 'отправлено'); };
+document.getElementById('b-lights').onclick = function(){ post('/lights', 'msg', 'отправлено'); };
+document.getElementById('b-refresh').onclick = function(){ post('/refresh', 'msg', 'обновление запрошено'); };
+document.getElementById('b-fw').onclick = function(){ post('/fw_update', 'msg', 'обновление начато, плата перезагрузится'); };
+
+document.getElementById('b-save').onclick = function(){
+  var body = JSON.stringify({
+    server_base: document.getElementById('f-base').value.trim(),
+    wifi_ssid: document.getElementById('f-ssid').value.trim(),
+    wifi_pass: document.getElementById('f-pass').value,
+    modem800_apn: document.getElementById('f-apn').value.trim(),
+    sim_limit_mb: parseInt(document.getElementById('f-simlimit').value || '0', 10) || 0
+  });
+  msg('msg2', 'сохранение…');
+  fetch('/api/config', {method:'POST', cache:'no-store', body: body}).then(function(r){
+    if(!r.ok){ msg('msg2', 'ошибка ' + r.status, 'bad'); return; }
+    msg('msg2', 'сохранено', 'good');
+    setTimeout(poll, 1500);
+  }).catch(function(){ msg('msg2', 'не сохранено', 'bad'); });
+};
+
+fetch('/api/config', {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(j){
+  if(j.server_base) document.getElementById('f-base').value = j.server_base;
+  if(j.ssid) document.getElementById('f-ssid').value = j.ssid;
+  if(j.modem800_apn) document.getElementById('f-apn').value = j.modem800_apn;
+  if(j.sim_limit_mb) document.getElementById('f-simlimit').value = j.sim_limit_mb;
+}).catch(function(){});
+
+poll();
+setInterval(poll, 5000);
+</script>
+</body>
+</html>
