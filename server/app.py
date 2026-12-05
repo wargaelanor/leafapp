@@ -269,15 +269,16 @@ def fw_sha256(path: str) -> str:
     return value
 
 
-def plain_fw_url(handler, board: str) -> str:
+def plain_fw_url(board: str) -> str:
     """Download URL for the board. The modem cannot do TLS with SNI, so the
-    GSM path uses plain HTTP on the device port of the host that asked."""
-    host = handler.headers.get("Host") or ""
-    host = host.split(":")[0]
-    if not host:
+    GSM path uses plain HTTP on the device port. The host must be the public
+    name the board already dials (the KeenDNS relay tunnels that port), never
+    the rewritten Host header the proxy hands us."""
+    host = SERVER_BASE.split("://", 1)[-1].split("/")[0]
+    port = PLAIN_STATE["port"] or 8090
+    if not PLAIN_STATE["ok"]:
         return SERVER_BASE + "/api/device/fw/download?board=" + board
-    return "http://%s:%d/api/device/fw/download?board=%s" % (
-        host, PLAIN_STATE["port"] or 8090, board)
+    return "http://%s:%d/api/device/fw/download?board=%s" % (host, port, board)
 
 
 def now() -> int:
@@ -1174,7 +1175,7 @@ class Api(BaseHTTPRequestHandler):
                 if path == "/api/device/fw/latest":
                     # The modem has no TLS/SNI: give the board a plain-HTTP
                     # URL on this server's device port so GSM downloads work.
-                    body["url"] = plain_fw_url(self, board)
+                    body["url"] = plain_fw_url(board)
                 return self.json(200, body, cors)
 
             if path == "/api/device/fw/download" and method == "GET":

@@ -316,9 +316,20 @@ class ApiContractTests(unittest.TestCase):
         with open(full, "rb") as handle:
             want = hashlib.sha256(handle.read()).hexdigest()
         self.assertEqual(result["sha256"], want)
-        # The modem has no TLS/SNI: the board must get a plain-HTTP device URL.
-        self.assertTrue(result["url"].startswith("http://"))
+        # The board must get a device-port URL. With the plain server up it is
+        # http:// (modem path); in this test process it is not, so the URL
+        # falls back to the HTTPS base. Both cases keep the same path.
         self.assertIn("/api/device/fw/download", result["url"])
+        saved = dict(app.PLAIN_STATE)
+        try:
+            app.PLAIN_STATE.update({"port": 8090, "ok": True})
+            status, again, _ = self.request("GET", "/api/device/fw/latest?board=t2can")
+            self.assertEqual(status, 200)
+            self.assertTrue(again["url"].startswith("http://"))
+            self.assertIn(":8090", again["url"])
+        finally:
+            app.PLAIN_STATE.clear()
+            app.PLAIN_STATE.update(saved)
 
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
         conn.request("GET", "/api/device/fw/download?board=t2can")
