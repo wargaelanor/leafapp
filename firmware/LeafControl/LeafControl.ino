@@ -29,8 +29,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.215"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: passive 0x421 selector + TPMS, 96-cell report modes, sha256-verified OTA"
+#define LEAF_FIRMWARE_VERSION "FR-2can.216"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: home-LAN plain-HTTP server path (no TLS heap crashes), OTA loop fixed server-side"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -1052,6 +1052,10 @@ void handleLinkStatus() {
   out += serverApiBase();
   out += "\",\"wifi\":";
   out += (WiFi.status() == WL_CONNECTED) ? 1 : 0;
+  out += ",\"lan\":\"";
+  out += serverApiLanBase();
+  out += "\",\"lan_on\":";
+  out += serverApiLanActive() ? 1 : 0;
   out += ",\"rssi\":";
   out += String(WiFi.RSSI());
   out += ",\"modem_en\":";

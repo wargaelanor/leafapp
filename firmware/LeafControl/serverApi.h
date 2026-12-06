@@ -40,6 +40,11 @@ const char* serverApiClaimCode();
 // Сменить адрес сервера (serial CLI "set base"). Сохраняется в NVS.
 void serverApiSetBase(const char* base);
 
+// Домашний plain-адрес сервера: пустая строка выключает обход TLS.
+void serverApiSetLan(const char* lan);
+const char* serverApiLanBase();
+bool serverApiLanActive();
+
 // Обновить прошивку с сервера прямо сейчас (net-профиль, кнопка на странице).
 // Блокирует вызывающий контекст до перезагрузки платы; true — скачивание
 // началось.

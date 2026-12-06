@@ -48,6 +48,17 @@ static Preferences prefs;
 static bool prefsReady = false;
 
 static char cfgBase[96] = LEAF_SERVER_BASE;
+// Домашний обход TLS: когда плата в той же /24, что и этот адрес, запросы
+// идут по обычному HTTP на plain-порт сервера. TLS-рукопоятие mbedTLS съедает
+// ~48 КБ из ~57 КБ heap — при нём Wi-Fi-драйверу ESP32 не хватает буферов,
+// ассоциация рвалась каждые ~8 с (интервал sync). Вне дома правило молчит,
+// и работает штатный HTTPS-путь.
+#ifndef LEAF_LAN_BASE
+#define LEAF_LAN_BASE "http://192.168.1.90:8090"
+#endif
+static char cfgLan[96] = LEAF_LAN_BASE;
+static uint8_t lanFails = 0;          // подряд идущих сетевых отказа по LAN-пути
+static unsigned long lanPauseUntil = 0;  // после трёх отказов — 10 мин на HTTPS
 static char cfgLogin[24] = {0};
 static char cfgPass[20] = {0};
 static char cfgToken[64] = {0};
@@ -105,6 +116,8 @@ static void loadConfig() {
   prefsReady = true;
   String base = prefs.getString("base", LEAF_SERVER_BASE);
   snprintf(cfgBase, sizeof(cfgBase), "%s", base.c_str());
+  String lan = prefs.getString("lan", LEAF_LAN_BASE);
+  snprintf(cfgLan, sizeof(cfgLan), "%s", lan.c_str());
   cfgEnabled = prefs.getBool("enabled", true);
 
   String login = prefs.getString("login", "");
@@ -341,11 +354,38 @@ unsigned long serverWifiIdleMs() {
   return millis() - wifiOkMs;
 }
 
+// Домашний ли сейчас путь (тот же /24, что и LEAF_LAN_BASE, plain-порт жив).
+// Возвращает true, только если base настроен на HTTPS-домен: иначе пользователь
+// уже выбрал явный адрес (например LAN-сервер), и перекрывать его нельзя.
+static bool lanPathActive() {
+  if (!cfgLan[0]) return false;
+  if (strncmp(cfgBase, "https://", 8) != 0) return false;
+  if ((long)(millis() - lanPauseUntil) < 0) return false;
+  char hbuf[64];
+  if (strncmp(cfgLan, "http://", 7) != 0) return false;
+  snprintf(hbuf, sizeof(hbuf), "%s", cfgLan + 7);
+  char* colon = strchr(hbuf, ':');
+  if (colon) *colon = 0;
+  IPAddress sta = WiFi.localIP(), lan;
+  if ((uint32_t)sta == 0 || !lan.fromString(hbuf)) return false;
+  return (sta[0] == lan[0] && sta[1] == lan[1] && sta[2] == lan[2]);
+}
+
+static void lanNoteNetFail() {
+  if (lanFails < 250) lanFails++;
+  if (lanFails >= 3) {
+    lanPauseUntil = millis() + 600000UL;
+    lanFails = 0;
+    Serial.println("[srv] lan path failed 3x, pausing it for 10 min");
+  }
+}
+
 static int request(const char* method, const String& pathAndQuery, const char* body,
                    String& response, unsigned long timeoutMs = 2500, bool quick = false) {
   String host, basePath;
   uint16_t port = 443;
-  bool tls = splitUrl(cfgBase, host, port, basePath);
+  bool lan = lanPathActive();
+  bool tls = splitUrl(lan ? cfgLan : cfgBase, host, port, basePath);
   const unsigned long attemptMs = quick ? 1200 : timeoutMs;
 
   WiFiClientSecure secure;
@@ -463,6 +503,18 @@ static int request(const char* method, const String& pathAndQuery, const char* b
   // Ping is latency-critical: skip the exhaustive address search. One cached
   // address, at most two DNS answers and a single short TLS attempt keep the
   // heartbeat well below the server's 45 s offline threshold.
+  if (lan) {
+    // Home network: the LAN address is directly reachable, no DNS, no TLS,
+    // no address hunt. That is the whole point of this path.
+    int code = exchange(false, IPAddress(), nullptr);
+    if (code > 0) {
+      lanFails = 0;
+      serverNoteWifiAlive();
+    } else if (code == -2) {
+      lanNoteNetFail();
+    }
+    return code;
+  }
   if (quick) {
     int code = -2;
     if (haveGoodIp) {
@@ -894,6 +946,16 @@ static void applyConfig(const char* argsJson) {
         Serial.printf("[srv] config apn = %s\n", sval);
         return;
       }
+      // Домашний plain-адрес сервера: "" выключает обход TLS, "http://ip:port"
+      // включает. Хранится в NVS ("lan") и применяется сразу, без перезагрузки.
+      if (!strcmp(key, "lan_base")) {
+        snprintf(cfgLan, sizeof(cfgLan), "%s", strcmp(sval, "off") ? sval : "");
+        if (prefsReady) prefs.putString("lan", cfgLan);
+        lanFails = 0;
+        lanPauseUntil = 0;
+        Serial.printf("[srv] config lan_base = %s\n", cfgLan[0] ? cfgLan : "(off)");
+        return;
+      }
       if (!strcmp(key, "apn_user")) {
         setModem800User(sval);
         configDirty = true;
@@ -1135,6 +1197,23 @@ bool serverApiFirmwareUpdateNow() {
 }
 
 static bool flashFromUrl(const char* url, const char* sha256Hex) {
+  // At home the OTA image is fetched from the LAN plain address too: a TLS
+  // session wants ~48 KB of the ~57 KB heap and the Wi-Fi driver starves
+  // mid-download. Keep the digest check regardless of the path.
+  char lanUrl[176];
+  if (lanPathActive()) {
+    String bhost;
+    uint16_t bport;
+    String bpath;
+    splitUrl(cfgBase, bhost, bport, bpath);
+    String prefix = String("https://") + bhost;
+    String u(url);
+    if (u.startsWith(prefix)) {
+      snprintf(lanUrl, sizeof(lanUrl), "%s%s", cfgLan, u.c_str() + prefix.length());
+      url = lanUrl;
+      Serial.printf("[srv] ota: via lan %s\n", url);
+    }
+  }
   bool wantHash = sha256Hex && sha256Hex[0] && strlen(sha256Hex) == 64;
   if (!wantHash && !strncmp(url, "http://", 7)) {
     // A plain-HTTP download without a digest is unverifiable: refuse it.
@@ -1396,7 +1475,8 @@ static int requestBinary(const String& pathAndQuery, const char* file,
                          size_t off, size_t len, String& response) {
   String host, basePath;
   uint16_t port = 443;
-  bool tls = splitUrl(cfgBase, host, port, basePath);
+  bool lan = lanPathActive();
+  bool tls = splitUrl(lan ? cfgLan : cfgBase, host, port, basePath);
 
   // Свой клиент на каждый вызов: так mbedTLS освобождает и контекст, и
   // буферы, и heap возвращается к исходному. Постоянный клиент держал ~12 КБ
@@ -1863,6 +1943,15 @@ const char* serverApiLogin() { return cfgLogin; }
 const char* serverApiPassword() { return cfgPass; }
 const char* serverApiStatusText() { return statusText; }
 const char* serverApiBase() { return cfgBase; }
+bool serverApiLanActive() { return lanPathActive(); }
+const char* serverApiLanBase() { return cfgLan; }
+void serverApiSetLan(const char* lan) {
+  snprintf(cfgLan, sizeof(cfgLan), "%s", lan ? lan : "");
+  if (prefsReady) prefs.putString("lan", cfgLan);
+  lanFails = 0;
+  lanPauseUntil = 0;
+  Serial.printf("[srv] lan = %s\n", cfgLan[0] ? cfgLan : "(off)");
+}
 // Сменить адрес сервера (serial CLI "set base <url>"). Сохраняем в NVS
 // ("leafsrv"/"base") и сразу применяем: следующий sync пойдёт на новый адрес.
 void serverApiSetBase(const char* base) {
