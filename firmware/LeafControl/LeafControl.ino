@@ -29,8 +29,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.217"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: gzip-only UI (-187 KB flash), leaner RAM (shared net buffer, small queue), lan_base config"
+#define LEAF_FIRMWARE_VERSION "FR-2can.218"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: EV-CAN decodes outside sweeps (no deaf gaps), dense LAN telemetry 3 s"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).

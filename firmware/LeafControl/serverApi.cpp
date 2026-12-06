@@ -2032,7 +2032,10 @@ static void serverNetOnce() {
   static unsigned long lastRecordAttemptMs = 0;
   static unsigned long lastClearRetryMs = 0;
   // По симке экономим трафик: полная синхронизация раз в минуту.
+  // Домой (plain-HTTP по LAN) — плотнее: запрос копеечный, а график и
+  // определение начала/конца поездки становятся детальнее в 2.5 раза.
   unsigned long interval = wifiUp ? ((WiFi.RSSI() < -80) ? 15000UL : 8000UL) : 60000UL;
+  if (wifiUp && lanPathActive()) interval = 3000UL;
 
   if (!syncBackoff && now - lastSyncMs >= interval) {
     lastSyncMs = now;

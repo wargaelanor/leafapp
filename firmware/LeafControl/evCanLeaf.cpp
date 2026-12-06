@@ -563,8 +563,12 @@ void manageEvCAN() {
     canFramesA++;
     // The sweep intentionally tries incorrect clock/bitrate combinations.
     // Count their frames for timing selection, but never treat them as car
-    // telemetry (or reset the age of the last valid measurement).
-    if (scanActive || !timingLocked) continue;
+    // telemetry (or reset the age of the last valid measurement). Outside a
+    // sweep the chip always sits on the best known (or default 500k/16MHz)
+    // timing, so decoding must continue even when timingLocked is false:
+    // gating on the lock used to leave the board deaf between sweeps, and a
+    // drive could go unrecorded for the whole unlocked stretch.
+    if (scanActive) continue;
     lastEvFrameMs = millis();
     evFrameSeen = true;
     canLoggerAppend('A', '<', frame.can_id, frame.data, frame.can_dlc);

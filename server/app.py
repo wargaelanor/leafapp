@@ -926,14 +926,24 @@ def note_device_contact(c: sqlite3.Connection, dev: sqlite3.Row, endpoint: str,
     prev = int(dev["last_seen"] or 0)
     gap = now() - prev if prev else 0
     if prev and gap >= ONLINE_WINDOW_S:
-        log_event(c, dev["id"], "device_online", {
-            "endpoint": endpoint,
-            "gap_s": gap,
-            "prev_last_seen": prev,
-            "link": data.get("link") if data.get("link") is not None else dev["last_link"],
-            "rssi": data.get("rssi") if data.get("rssi") is not None else dev["last_rssi"],
-            "fw": data.get("fw") or dev["fw"],
-        })
+        # After a gap the board fires sync + heartbeat + history uploads at
+        # once; every concurrent request still sees the old last_seen and used
+        # to log its own "online". Only log when the last transition was
+        # offline (or there was none), the same rule the offline loop uses.
+        last = c.execute(
+            "SELECT kind FROM events WHERE device_id=? "
+            "AND kind IN ('device_online','device_offline') ORDER BY id DESC LIMIT 1",
+            (dev["id"],),
+        ).fetchone()
+        if not last or last["kind"] != "device_online":
+            log_event(c, dev["id"], "device_online", {
+                "endpoint": endpoint,
+                "gap_s": gap,
+                "prev_last_seen": prev,
+                "link": data.get("link") if data.get("link") is not None else dev["last_link"],
+                "rssi": data.get("rssi") if data.get("rssi") is not None else dev["last_rssi"],
+                "fw": data.get("fw") or dev["fw"],
+            })
     link = data.get("link")
     if link is not None and link != dev["last_link"]:
         log_event(c, dev["id"], "device_link_change", {
@@ -2342,12 +2352,16 @@ class Api(BaseHTTPRequestHandler):
         # Короткие огрызки поездки (5 с / 0.1 км) — не поездки, а артефакт
         # перезапуска платы. Приклеиваем их к соседней нормальной поездке
         # (промежуток до 30 мин), а одиночные просто не показываем.
+        # Критерий «поездка или огрызок» — по дистанции: реальная поездка
+        # может длиться меньше двух минут (быстрый заезд за угол на 1 км),
+        # а артефакт ребута всегда недобор и по километражу.
         if kind == "trip":
-            real = [x for x in out if x["kind"] == "trip" and
-                    x["d"] >= 120 and x["k"] >= 0.2]
+            def is_real(rec):
+                return rec["k"] >= 0.2 or rec["d"] >= 120
+            real = [x for x in out if is_real(x)]
             merged = []
             for rec in out:
-                if rec["kind"] != "trip" or (rec["d"] >= 120 and rec["k"] >= 0.2):
+                if is_real(rec):
                     merged.append(rec)
                     continue
                 target, best = None, 1800
