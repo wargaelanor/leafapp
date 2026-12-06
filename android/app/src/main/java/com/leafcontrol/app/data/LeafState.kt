@@ -57,6 +57,4 @@ data class LeafState(
             gids in 1..500 -> (gids * 0.6).roundToInt()
             else -> null
         }
-
-    val isChargingKnown: Boolean get() = charging
 }

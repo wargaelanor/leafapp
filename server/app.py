@@ -8,7 +8,6 @@ LeafControl API — единый сервер для платы, PWA и Android-
 Зависимостей нет: только стандартная библиотека Python 3.11+ и SQLite.
 """
 
-import base64
 import hashlib
 import hmac
 import json
@@ -32,6 +31,9 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 ADMIN_USER = os.environ.get("LEAF_ADMIN_USER", "admin")
 ADMIN_PASSWORD = os.environ.get("LEAF_ADMIN_PASSWORD", "")
 POLL_S = int(os.environ.get("LEAF_POLL_S", "10"))
+# /api/samples returns at most this many points; longer windows come back
+# decimated (every N-th row) instead of loading a year of telemetry in RAM.
+SAMPLES_MAX = 4000
 SESSION_DAYS = 30
 # The board sends a short ping every 60 s; a full sync refreshes last_seen
 # more often when the link is healthy. 45 s marked a healthy 60 s heartbeat
@@ -218,11 +220,22 @@ _fw_cache = {}
 
 
 def fw_latest_name(board: str):
-    """ newest firmware file name for a board, cached by (name, mtime, size)."""
+    """Newest firmware file name for a board.
+
+    The scan is cached per board and invalidated by the folder mtime: t2can
+    and tcall boards polling /api/fw/latest in alternation used to thrash one
+    shared cache slot and rescan the directory every time.
+    """
     fw_dir = os.path.join(WEB_DIR, "fw")
-    if not os.path.isdir(fw_dir):
+    board = board.upper()
+    try:
+        stamp = os.stat(fw_dir).st_mtime_ns
+    except OSError:
         return None
-    patterns = FW_NAME_PATTERNS.get(board.upper(), FW_NAME_PATTERNS["CMD"])
+    hit = _fw_cache.get("names:" + board)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    patterns = FW_NAME_PATTERNS.get(board, FW_NAME_PATTERNS["CMD"])
     best = None
     for name in os.listdir(fw_dir):
         low = name.lower()
@@ -235,19 +248,9 @@ def fw_latest_name(board: str):
             if best is None or key > best[0]:
                 best = (key, name)
             break
-    if best is None:
-        return None
-    full = os.path.join(fw_dir, best[1])
-    try:
-        stat = os.stat(full)
-    except OSError:
-        return None
-    stamp = (best[1], stat.st_mtime_ns, stat.st_size)
-    hit = _fw_cache.get("latest")
-    if hit and hit[0] == stamp:
-        return hit[1]
-    _fw_cache["latest"] = (stamp, best[1])
-    return best[1]
+    result = best[1] if best else None
+    _fw_cache["names:" + board] = (stamp, result)
+    return result
 
 
 def fw_sha256(path: str) -> str:
@@ -270,6 +273,33 @@ def fw_sha256(path: str) -> str:
     return value
 
 
+def fw_bytes(name: str):
+    """Image bytes for the download endpoints, cached by (mtime, size).
+
+    A board that loses Wi-Fi mid-OTA retries the download within seconds, and
+    each retry used to read 2 MB off the NAS volume. Two entries live here at
+    most (t2can + tcall) and only while they are being served.
+    """
+    full = os.path.join(WEB_DIR, "fw", name)
+    try:
+        stat = os.stat(full)
+    except OSError:
+        return None
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    hit = _fw_cache.get("bytes:" + name)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    try:
+        with open(full, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    _fw_cache["bytes:" + name] = (stamp, data)
+    for key in [k for k in _fw_cache if k.startswith("bytes:") and k != "bytes:" + name]:
+        _fw_cache.pop(key, None)
+    return data
+
+
 def plain_fw_url(board: str) -> str:
     """Download URL for the board. The modem cannot do TLS with SNI, so the
     GSM path uses plain HTTP on the device port. The host must be the public
@@ -289,7 +319,9 @@ def now() -> int:
 def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    # journal_mode is persistent in the DB file (set once in init_db);
+    # re-pragma-ing it per connection costs a write-lock handshake thousands
+    # of times a day. busy_timeout is per-connection and must stay here.
     conn.execute("PRAGMA busy_timeout=8000")
     return conn
 
@@ -694,7 +726,21 @@ def augment_rows_with_samples(c, rows, device_id, since=0, until=None):
 def init_db() -> None:
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
     with db_lock, db() as c:
+        # Persistent journal mode: set once here, not in connect(). WAL lets
+        # reader threads run while the writer commits.
+        c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
+        # Hot queries that used to table-scan (audit 2026-12-06):
+        # connectivity loop reads the last event per device every 10 s, the
+        # scheduler reads due rows every 15 s, session uploads dedupe by
+        # (device, kind, started_at) on every board record.
+        c.execute("CREATE INDEX IF NOT EXISTS ev_dev_id ON events(device_id, id)")
+        c.execute("CREATE INDEX IF NOT EXISTS sched_due ON schedules(status, at_ts)")
+        c.execute("CREATE INDEX IF NOT EXISTS sched_dev ON schedules(device_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS ds_dev_kind ON dev_sessions(device_id, kind, started_at)")
+        c.execute("CREATE INDEX IF NOT EXISTS sess_user ON sessions(user_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS dev_owner ON devices(owner_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS maint_dev ON maintenance(device_id)")
         # Older phone clients sent watts in a field the server stores as kWh.
         # Repair those rows once; the marker prevents a second multiplication.
         if not c.execute("SELECT 1 FROM app_settings WHERE key='phone_energy_units_fixed'").fetchone():
@@ -727,6 +773,7 @@ def init_db() -> None:
             created_at INTEGER,
             status TEXT DEFAULT 'new'
         )""")
+        c.execute("CREATE INDEX IF NOT EXISTS fb_user ON feedback(user_id)")
         # Код привязки должен быть у каждой платы всегда: по нему машину
         # можно перенести в другой аккаунт.
         for d in c.execute("SELECT id FROM devices WHERE claim_code IS NULL OR claim_code=''").fetchall():
@@ -959,13 +1006,26 @@ def row_to_device(r: sqlite3.Row) -> dict:
 
 class Api(BaseHTTPRequestHandler):
     server_version = "LeafControl/1.0"
+    # Keep-alive: the board alone polls ping+sync+cmd every few seconds, and
+    # HTTP/1.0 paid a fresh TCP handshake (and a thread) per request. Every
+    # response sets Content-Length, so persistent connections are safe.
+    # timeout bounds slow-loris readers once the socket stays open.
+    protocol_version = "HTTP/1.1"
+    timeout = 30
 
     # ---------- infra
 
     def log_message(self, fmt, *args):
-        print("%s %s" % (self.address_string(), fmt % args), flush=True)
+        # Board polling (cmd/sync/ping/ack) is the boot.log flood: the log once
+        # grew to 1.85 GB. Quiet for 2xx/3xx on those paths, loud otherwise.
+        line = "%s %s" % (self.address_string(), fmt % args)
+        if ('" 2' in line or '" 3' in line) and "/api/device/" in line:
+            return
+        print(line, flush=True)
 
     def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None):
+        self._drain_body()
+        self._headers_done = True
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -976,6 +1036,32 @@ class Api(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _drain_body(self):
+        # HTTP/1.1 keep-alive corrupts the stream if an unread request body
+        # stays in the socket. Handlers that ignore body() must still leave the
+        # connection clean; oversized/aborted bodies just close the connection.
+        if getattr(self, "_body_state", "init") != "init":
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self._body_state = "clean"
+            return
+        if length > 65536:
+            self.close_connection = True
+            self._body_state = "skipped"
+            return
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 8192))
+            if not chunk:
+                self.close_connection = True
+                break
+            remaining -= len(chunk)
+        self._body_state = "clean"
+
     def json(self, code: int, obj, extra: dict | None = None):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8", extra)
 
@@ -983,16 +1069,27 @@ class Api(BaseHTTPRequestHandler):
         self.json(code, {"error": message})
 
     def body(self) -> dict:
+        self._body_state = "read"
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
         if length > 4_000_000:
+            self.close_connection = True
             raise ValueError("too large")
         raw = self.rfile.read(length)
         try:
             return json.loads(raw.decode("utf-8"))
         except Exception:
+            self._body_log()
             return {}
+
+    def _body_log(self):
+        # A broken JSON body on an ingest path used to vanish silently: the
+        # board received 200 and dropped the payload. Log once per minute.
+        stamp = now()
+        if getattr(self.__class__, "_last_body_err", 0) < stamp - 60:
+            self.__class__._last_body_err = stamp
+            print("WARN body: JSON parse failed from", self.client_address, flush=True)
 
     def cookies(self) -> dict:
         out = {}
@@ -1137,31 +1234,16 @@ class Api(BaseHTTPRequestHandler):
                 board = (q.get("board") or "CMD").upper()
                 if board not in ("TCALL", "T2CAN", "CMD"):
                     return self.err(400, "unknown board")
-                patterns = (r"^fr-tcall\.(\d+)\.bin$", r"^tcall-(\d+)\.bin$") if board == "TCALL" \
-                    else (r"^fr-2can\.(\d+)(?:_nui)?\.bin$", r"^t2can-(\d+)\.bin$")
+                # The scan lives in fw_latest_name (cached per board); the old
+                # inline copy re-listed the directory on every board poll.
+                name = fw_latest_name(board)
                 label = "FR-TCall" if board == "TCALL" else "FR-2can"
-                fw_dir = os.path.join(WEB_DIR, "fw")
-                best = None
-                if os.path.isdir(fw_dir):
-                    for name in os.listdir(fw_dir):
-                        low = name.lower()
-                        for idx, pat in enumerate(patterns):
-                            m = re.fullmatch(pat, low)
-                            if not m:
-                                continue
-                            # новые имена приоритетнее старых при равном номере;
-                            # у _nui ключ на 1 больше, чтобы победить классику
-                            nui = "_nui" in low
-                            key = (int(m.group(1)), -idx, 1 if nui else 0)
-                            if best is None or key > best[0]:
-                                best = (key, name)
-                            break
                 cors = {"Access-Control-Allow-Origin": "*"}
-                if best is None:
+                if name is None:
                     return self.json(200, {"ok": False, "board": board}, cors)
-                name = best[1]
-                full = os.path.join(fw_dir, name)
-                ver = str(best[0][0])
+                full = os.path.join(WEB_DIR, "fw", name)
+                mnum = re.search(r"(?:2can|tcall)[.-](\d+)", name, re.I)
+                ver = mnum.group(1) if mnum else ""
                 suffix = "_nui" if "_nui" in name.lower() else ""
                 body = {
                     "ok": True,
@@ -1188,11 +1270,8 @@ class Api(BaseHTTPRequestHandler):
                 name = fw_latest_name(board)
                 if not name:
                     return self.err(404, "no firmware")
-                full = os.path.join(WEB_DIR, "fw", name)
-                try:
-                    with open(full, "rb") as f:
-                        data = f.read()
-                except OSError:
+                data = fw_bytes(name)
+                if data is None:
                     return self.err(404, "no firmware")
                 return self._send(200, data, "application/octet-stream",
                                   {"Content-Disposition": "attachment; filename=" + name})
@@ -1223,7 +1302,10 @@ class Api(BaseHTTPRequestHandler):
             return self.serve_static(path.lstrip("/"))
         except Exception as exc:  # noqa: BLE001
             print("ERROR", path, repr(exc), flush=True)
-            self.err(500, "internal error")
+            # With HTTP/1.1 a second response after partially-sent headers
+            # corrupts the keep-alive stream; only answer if nothing left yet.
+            if not getattr(self, "_headers_done", False):
+                self.err(500, "internal error")
 
     def api(self, method: str, path: str, q: dict):
         # ---------- auth
@@ -1452,9 +1534,34 @@ class Api(BaseHTTPRequestHandler):
             ".json": "application/json",
             ".webmanifest": "application/manifest+json",
         }.get(os.path.splitext(full)[1].lower(), "application/octet-stream")
+        extra = {"Access-Control-Allow-Origin": "*"} if name.startswith("fw/") else None
+        size = os.path.getsize(full)
+        if size > 1 << 20:
+            # app.apk (~18 MB) and /fw/*.bin (~2 MB each): reading the whole
+            # file per request burns RAM and the first-byte latency of an OTA
+            # retry. Stream it; headers go out first, so mark them sent.
+            self._drain_body()
+            self._headers_done = True
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                with open(full, "rb") as fh:
+                    while True:
+                        block = fh.read(65536)
+                        if not block:
+                            break
+                        try:
+                            self.wfile.write(block)
+                        except OSError:
+                            break
+            return
         with open(full, "rb") as fh:
             data = fh.read()
-        extra = {"Access-Control-Allow-Origin": "*"} if name.startswith("fw/") else None
         self._send(200, data, ctype, extra)
 
     # ---------- auth
@@ -1468,12 +1575,15 @@ class Api(BaseHTTPRequestHandler):
             return self.err(400, "логин: 3–32 символа, латиница, цифры, . _ -")
         if len(password) < 8:
             return self.err(400, "пароль короче 8 символов")
+        # hash_password also costs 150-400 ms: compute it before taking the
+        # global lock, the unique username check is re-checked by the INSERT.
+        digest = hash_password(password)
         with db_lock, db() as c:
             if c.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                 return self.err(409, "такой логин уже занят")
             cur = c.execute(
                 "INSERT INTO users(username, pass_hash, role, created_at) VALUES(?,?,?,?)",
-                (username, hash_password(password), "owner", now()),
+                (username, digest, "owner", now()),
             )
             uid = cur.lastrowid
             token = secrets.token_urlsafe(32)
@@ -1543,7 +1653,12 @@ class Api(BaseHTTPRequestHandler):
         password = data.get("password") or ""
         with db_lock, db() as c:
             r = c.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
-            if not r or not verify_password(password, r["pass_hash"]):
+        # PBKDF2 runs 150-400 ms. Verifying it inside db_lock stopped every
+        # board ping/sync for that window on every login attempt (and the
+        # anti-brute-force path fires it on purpose, repeatedly).
+        ok = r is not None and verify_password(password, r["pass_hash"])
+        with db_lock, db() as c:
+            if not ok:
                 log_event(c, None, "login_failed", {"username": username})
                 login_failed(ip)
                 return self.err(401, "неверный логин или пароль")
@@ -1574,11 +1689,14 @@ class Api(BaseHTTPRequestHandler):
         new = data.get("new") or ""
         if len(new) < 8:
             return self.err(400, "пароль короче 8 символов")
+        digest = hash_password(new)
         with db_lock, db() as c:
             r = c.execute("SELECT pass_hash FROM users WHERE id=?", (u["id"],)).fetchone()
-            if not verify_password(old, r["pass_hash"]):
-                return self.err(403, "старый пароль неверен")
-            c.execute("UPDATE users SET pass_hash=? WHERE id=?", (hash_password(new), u["id"]))
+        # PBKDF2 (both directions) outside db_lock: the write lock is global.
+        if not r or not verify_password(old, r["pass_hash"]):
+            return self.err(403, "старый пароль неверен")
+        with db_lock, db() as c:
+            c.execute("UPDATE users SET pass_hash=? WHERE id=?", (digest, u["id"]))
             log_event(c, None, "password_changed", {"username": u["username"]})
         self.json(200, {"ok": True})
 
@@ -1739,6 +1857,13 @@ class Api(BaseHTTPRequestHandler):
         except OSError as exc:  # noqa: BLE001
             print("CAN WRITE", name, repr(exc), flush=True)
             return self.err(500, "write failed")
+        # The body was consumed here, not by body(): tell the keep-alive drain.
+        # A truncated upload leaves the stream unusable for the next request.
+        if got >= length:
+            self._body_state = "read"
+        else:
+            self._body_state = "skipped"
+            self.close_connection = True
 
         size = os.path.getsize(full)
         complete = 1 if (last and (total == 0 or size >= total)) else 0
@@ -1780,12 +1905,13 @@ class Api(BaseHTTPRequestHandler):
         bus_age = data.pop("bus_age_s", None)
         fw = data.pop("fw", None)
 
+        state_json = json.dumps(data, ensure_ascii=False)
         with db_lock, db() as c:
             note_device_contact(c, dev, "sync", {"link": link, "rssi": rssi, "fw": fw})
             c.execute(
                 "UPDATE devices SET state_json=?, state_ts=?, last_seen=?, last_link=?, last_rssi=?,"
                 " bus_age_s=?, fw=COALESCE(?, fw) WHERE id=?",
-                (json.dumps(data, ensure_ascii=False), ts, now(), link, rssi,
+                (state_json, ts, now(), link, rssi,
                  bus_age, fw, dev["id"]),
             )
             last = c.execute(
@@ -1793,7 +1919,7 @@ class Api(BaseHTTPRequestHandler):
             ).fetchone()
             if not last or ts - last["ts"] >= 5:
                 c.execute("INSERT INTO samples(device_id, ts, payload) VALUES(?,?,?)",
-                          (dev["id"], ts, json.dumps(data, ensure_ascii=False)))
+                          (dev["id"], ts, state_json))
             for aid in acks[:8]:
                 try:
                     c.execute("UPDATE commands SET status='done', acked_at=? WHERE id=? AND device_id=? AND status IN ('queued','delivered')",
@@ -2549,9 +2675,20 @@ class Api(BaseHTTPRequestHandler):
         if ts_to <= ts_from:
             return self.json(200, {"points": []})
         with db_lock, db() as c:
-            rows = c.execute(
-                "SELECT ts, payload FROM samples WHERE device_id=? AND ts BETWEEN ? AND ? ORDER BY ts",
+            # A client-chosen window used to load the whole history into RAM
+            # (365 days of 5-second samples is hundreds of thousands of rows).
+            # Count first, then fetch at most SAMPLES_MAX points with a
+            # modulo step: a 10-minute chart is unchanged, a year-long
+            # request comes back downsampled instead of exploding.
+            total = c.execute(
+                "SELECT COUNT(*) FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?",
                 (d["id"], ts_from, ts_to),
+            ).fetchone()[0]
+            step = max(1, (total + SAMPLES_MAX - 1) // SAMPLES_MAX)
+            rows = c.execute(
+                "SELECT ts, payload FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
+                " AND (ts % ?) = 0 ORDER BY ts",
+                (d["id"], ts_from, ts_to, step),
             ).fetchall()
         pts = []
         for r in rows:
@@ -2682,11 +2819,12 @@ class Api(BaseHTTPRequestHandler):
         new = (self.body().get("password") or "").strip()
         if len(new) < 8:
             return self.err(400, "пароль короче 8 символов")
+        digest = hash_password(new)
         with db_lock, db() as c:
             row = c.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()
             if not row:
                 return self.err(404, "user not found")
-            c.execute("UPDATE users SET pass_hash=? WHERE id=?", (hash_password(new), uid))
+            c.execute("UPDATE users SET pass_hash=? WHERE id=?", (digest, uid))
             log_event(c, None, "admin_password_reset", {"username": row["username"]})
         self.json(200, {"ok": True, "username": row["username"]})
 
@@ -2907,6 +3045,8 @@ class Api(BaseHTTPRequestHandler):
             ).fetchone()
 
     def send_file(self, full: str, ctype: str, download: str):
+        self._drain_body()
+        self._headers_done = True
         size = os.path.getsize(full)
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -3110,12 +3250,13 @@ class Api(BaseHTTPRequestHandler):
                 return self.err(400, "логин: 3-32 символа, латиница, цифры, . _ -")
             if len(password) < 8:
                 return self.err(400, "пароль короче 8 символов")
+            digest = hash_password(password)
             with db_lock, db() as c:
                 if c.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                     return self.err(409, "такой логин уже занят")
                 cur = c.execute(
                     "INSERT INTO users(username, pass_hash, role, created_at) VALUES(?,?,?,?)",
-                    (username, hash_password(password), "owner", now()),
+                    (username, digest, "owner", now()),
                 )
                 log_event(c, None, "admin_created_user", {"username": username})
             return self.json(200, {"ok": True, "id": cur.lastrowid,
@@ -3356,10 +3497,8 @@ class PlainDeviceApi(Api):
             name = fw_latest_name(board if board in FW_NAME_PATTERNS else "T2CAN")
             if not name:
                 return self.err(404, "no firmware")
-            try:
-                with open(os.path.join(WEB_DIR, "fw", name), "rb") as f:
-                    data = f.read()
-            except OSError:
+            data = fw_bytes(name)
+            if data is None:
                 return self.err(404, "no firmware")
             return self._send(200, data, "application/octet-stream",
                               {"Content-Disposition": "attachment; filename=" + name})
@@ -3461,12 +3600,6 @@ def _local(ts):
 def _xl_ts(ts):
     """Epoch -> серийное число Excel (локальное время машины)."""
     return (int(ts) + 3 * 3600) / 86400.0 + 25569.0
-
-
-def _fmt_dur(sec):
-    sec = int(sec or 0)
-    h, m = divmod(sec // 60, 60)
-    return "%d:%02d" % (h, m)
 
 
 def build_workbook(dev, sessions, days, sample_fn, generated_at):
@@ -3765,6 +3898,19 @@ def fill_session_sheet(sh, s, dname, dev, sample_fn):
                               "'%s'!$A$12:$A$%d" % (sh.name, last), charts, kind="line"))
 
 
+class QuietHTTPServer(ThreadingHTTPServer):
+    """Keep-alive makes half-closed client sockets routine (the board drops
+    mid-response when its Wi-Fi blips); socketserver would dump a traceback
+    for every one of them into boot.log. Real errors still print."""
+
+    def handle_error(self, request, client_address):
+        import sys as _sys
+        exc = _sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def main():
     init_db()
     threading.Thread(target=scheduler_loop, daemon=True).start()
@@ -3773,7 +3919,7 @@ def main():
     threading.Thread(target=can_logs_cleanup, daemon=True).start()
     threading.Thread(target=accounts_cleanup_loop, daemon=True).start()
     port = int(os.environ.get("LEAF_PORT", "8080"))
-    srv = ThreadingHTTPServer(("0.0.0.0", port), Api)
+    srv = QuietHTTPServer(("0.0.0.0", port), Api)
     print(f"LeafControl API on :{port}, db={DB_PATH}", flush=True)
 
     # Порт для плат по обычному HTTP (у контейнера уже проброшен 8090).
@@ -3781,7 +3927,7 @@ def main():
     PLAIN_STATE["port"] = plain_port
     if plain_port and plain_port != port:
         try:
-            plain = ThreadingHTTPServer(("0.0.0.0", plain_port), PlainDeviceApi)
+            plain = QuietHTTPServer(("0.0.0.0", plain_port), PlainDeviceApi)
             threading.Thread(target=plain.serve_forever, daemon=True).start()
             PLAIN_STATE["ok"] = True
             print(f"plain device HTTP on :{plain_port} (/api/device only)", flush=True)

@@ -13,7 +13,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLEncoder
+import java.net.HttpURLConnection
 import java.util.concurrent.TimeUnit
 
 /**
@@ -550,6 +550,4 @@ object ServerApi {
             false
         }
     }
-
-    fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

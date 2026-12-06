@@ -1362,23 +1362,6 @@ private fun BoxScope.HoldFill(progress: Float, color: Color) {
 }
 
 @Composable
-private fun CommandRow(title: String, action: String, icon: ImageVector, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth().pressable(interaction) { onClick() },
-    ) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(12.dp))
-            Text(title, modifier = Modifier.weight(1f), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-            Text(action, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-        }
-    }
-}
-
-@Composable
 private fun StateScreen(state: LeafState) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -2251,16 +2234,6 @@ private fun chargerRu(s: LeafState): String = when {
     s.charger == "stopped" -> "Прервано"
     s.charger == "wait" -> "Ожидание"
     else -> "Ожидание"
-}
-
-private fun ago(ms: Long): String {
-    if (ms <= 0) return "—"
-    val sec = (System.currentTimeMillis() - ms) / 1000
-    return when {
-        sec < 60 -> "$sec с"
-        sec < 3600 -> "${sec / 60} мин"
-        else -> "${sec / 3600} ч"
-    }
 }
 
 private fun exportTrips(vm: LeafViewModel, trips: List<Trip>) {

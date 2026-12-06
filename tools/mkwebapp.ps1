@@ -103,28 +103,17 @@ $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine('#define WEBAPP_HTML_H')
 [void]$sb.AppendLine('#include <Arduino.h>')
 [void]$sb.AppendLine()
-# T-Call (4 MB) must fit two OTA slots: embed only the gzip copies, no raw HTML.
-# The net profile does the same: the page is small, gzip is enough for the
-# board's own access point, and the saved raw copy goes into the OTA headroom.
-if ($Board -eq 'tcall' -or $Profile -eq 'net') {
-    [void]$sb.AppendLine('#define WEBAPP_GZ_ONLY 1')
-    [void]$sb.AppendLine('static const char INDEX_HTML[] PROGMEM = "";')
-}
-if ($Board -ne 'tcall' -and $Profile -ne 'net') {
-    [void]$sb.AppendLine('static const char INDEX_HTML[] PROGMEM = R"rawliteral(')
-    [void]$sb.Append($html)
-    [void]$sb.AppendLine(')rawliteral";')
-}
+# The board UI is always served gzipped: every target browser and Android
+# WebView sends Accept-Encoding: gzip, and the raw HTML copy (about 115 KB) sat
+# unused in the OTA slot on T-2CAN too. One exception kept honest: a client
+# without gzip support gets /lite, which is plain-safe below.
+[void]$sb.AppendLine('#define WEBAPP_GZ_ONLY 1')
+[void]$sb.AppendLine('static const char INDEX_HTML[] PROGMEM = "";')
 [void]$sb.AppendLine('static const unsigned char INDEX_HTML_GZ[] PROGMEM = {' + ($gzHex -join '') + '};')
 [void]$sb.AppendLine(('static const size_t INDEX_HTML_GZ_LEN = {0};' -f $gzBytes.Length))
 if ($liteHtml) {
-    if ($Board -ne 'tcall') {
-        [void]$sb.AppendLine('static const char LITE_HTML[] PROGMEM = R"rawliteral(')
-        [void]$sb.Append($liteHtml)
-        [void]$sb.AppendLine(')rawliteral";')
-    } else {
-        [void]$sb.AppendLine('static const char LITE_HTML[] PROGMEM = "";')
-    }
+    # The raw copy is never served (WEBAPP_GZ_ONLY above), keep only gzip.
+    [void]$sb.AppendLine('static const char LITE_HTML[] PROGMEM = "";')
     [void]$sb.AppendLine('static const unsigned char LITE_HTML_GZ[] PROGMEM = {' + ($liteGzHex -join '') + '};')
     [void]$sb.AppendLine(('static const size_t LITE_HTML_GZ_LEN = {0};' -f $liteGzBytes.Length))
 } else {

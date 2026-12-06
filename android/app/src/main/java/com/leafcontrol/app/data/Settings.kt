@@ -26,13 +26,7 @@ object Settings {
         get() = p.getInt("local_port", 80)
         set(v) = p.edit().putInt("local_port", v).apply()
 
-    /** The PWA to show in the WebView. */
-    var appUrl: String
-        get() = p.getString("app_url", "https://wargaelanor.github.io/leafapp/")
-            ?: "https://wargaelanor.github.io/leafapp/"
-        set(v) = p.edit().putString("app_url", v.trim()).apply()
-
-    /** LeafControl server (the same address the PWA uses). */
+    /** LeafControl server (the same address the app talks to). */
     var serverUrl: String
         get() = p.getString("server_url", "https://leaf.wargaelanor.keenetic.link")
             ?: "https://leaf.wargaelanor.keenetic.link"
@@ -86,11 +80,6 @@ object Settings {
     var climateMinutes: Int
         get() = p.getInt("climate_minutes", 15)
         set(v) = p.edit().putInt("climate_minutes", v).apply()
-
-    /** Board profile used by the firmware downloader: "CMD" or "TCALL". */
-    var firmwareBoard: String
-        get() = p.getString("firmware_board", "") ?: ""
-        set(v) = p.edit().putString("firmware_board", v).apply()
 
     /** Last time the app asked GitHub for a newer APK. */
     var lastUpdateCheck: Long

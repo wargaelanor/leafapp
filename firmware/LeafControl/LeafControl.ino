@@ -29,8 +29,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.216"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: home-LAN plain-HTTP server path (no TLS heap crashes), OTA loop fixed server-side"
+#define LEAF_FIRMWARE_VERSION "FR-2can.217"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: gzip-only UI (-187 KB flash), leaner RAM (shared net buffer, small queue), lan_base config"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -505,8 +505,13 @@ void handleLite() {
 #else
   bool useGzip = accept.indexOf("gzip") >= 0;
 #endif
+#ifdef WEBAPP_GZ_ONLY
+  const unsigned char* body = LITE_HTML_GZ;
+  const size_t len = LITE_HTML_GZ_LEN;
+#else
   const unsigned char* body = useGzip ? LITE_HTML_GZ : (const unsigned char*)LITE_HTML;
   const size_t len = useGzip ? LITE_HTML_GZ_LEN : sizeof(LITE_HTML) - 1;
+#endif
   server.setContentLength(len);
   server.sendHeader("Cache-Control", "no-store");
   if (useGzip) server.sendHeader("Content-Encoding", "gzip");
@@ -1737,6 +1742,11 @@ void handleApiConfigSave() {
       if (s.endsWith("/")) s.remove(s.length() - 1);
       serverApiSetBase(s.c_str());
     }
+  }
+  if (jsonStr(body, "lan_base", s)) {
+    // "" или "off" выключают домашний обход TLS, "http://ip:port" включают.
+    s.trim();
+    serverApiSetLan((s == "off") ? "" : s.c_str());
   }
   if (jsonStr(body, "wifi_password", s) && s.length() > 0) setWifiPassword(s.c_str());
   if (jsonStr(body, "wifi_ssid2", s)) { s.trim(); setWifiSSID2(s.c_str()); }

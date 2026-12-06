@@ -57,15 +57,6 @@ object LocalApi {
             .build()
     }
 
-    private fun ipv4(value: String): ByteArray? {
-        if (!Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(value)) return null
-        return try {
-            (java.net.InetAddress.getByName(value) as? Inet4Address)?.address
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     /**
      * A host saved from the board's own access point (192.168.4.1) is dead on
      * every other network, but it used to stick until a manual scan: with the
@@ -290,25 +281,10 @@ object LocalApi {
         }
     }
 
-    /** Board settings for the native screen: GET /api/config. */
-    suspend fun getConfig(context: Context): JSONObject? = withContext(Dispatchers.IO) {
-        ensureLocalHost(context)
-        dropBoardApHostWhenOffAp(context)
-        try {
-            val req = Request.Builder().url(url("/api/config")).get().build()
-            client(context, Settings.localHost).newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return@withContext null
-                JSONObject(r.body?.string() ?: return@withContext null)
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     /**
-     * Same as getConfig but tells WHY it failed, so the UI can say "old
-     * firmware" instead of a misleading "board did not answer":
-     * code 404 = the board runs a firmware without the config API
+     * Board settings for the native screen with the reason of a failure, so
+     * the UI can say "old firmware" instead of a misleading "board did not
+     * answer": code 404 = the board runs a firmware without the config API
      * (needs FW-2026.11.08.122+), null = network error.
      */
     data class ConfigResult(

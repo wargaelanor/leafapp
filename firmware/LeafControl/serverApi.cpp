@@ -94,8 +94,12 @@ static uint32_t busAgeSeconds() {
   return evCanLastFrameAgeSec();
 }
 
-// РѕС‡РµСЂРµРґСЊ Р·Р°РїРёСЃРµР№ РїРѕРµР·РґРѕРє/Р·Р°СЂСЏРґРѕРє
-static const int REC_QUEUE = 24;   // 24*220 байт статики: heap и так в обрез
+// Очередь записей поездок/зарядок
+// 12*228 = 2.7 KB instead of 5.4 KB: heap is the scarce resource (mbedTLS
+// wants ~45 KB of the ~57 KB on this board). Records are also persisted to
+// FAT and drained from disk when the queue is empty, so the RAM ring is a
+// convenience cache — a short reconnect window never loses a trip.
+static const int REC_QUEUE = 12;
 static char recQueue[REC_QUEUE][220];
 static char recKind[REC_QUEUE][8];
 static int recHead = 0, recTail = 0, recCount = 0;
@@ -380,6 +384,12 @@ static void lanNoteNetFail() {
   }
 }
 
+// Общий буфер ответа для всего сетевого потока: request()/exchange() и
+// plainByIp() вызываются только из "leaf-net" и никогда параллельно. Два
+// раздельных статических буфера (4 КБ + 2 КБ) были чистым расточительством BSS
+// на плате, где heap в обрез.
+static char httpBuf[4097];
+
 static int request(const char* method, const String& pathAndQuery, const char* body,
                    String& response, unsigned long timeoutMs = 2500, bool quick = false) {
   String host, basePath;
@@ -468,16 +478,17 @@ static int request(const char* method, const String& pathAndQuery, const char* b
     cli->print(req);
     cli->flush();
 
-    // Копим ответ в статическом буфере и только в конце делаем одну строку:
-    // посимвольный += перестраивал буфер десятки раз и дробил heap.
-    static char rbuf[MAX_RESPONSE_BYTES + 1];
+    // Копим ответ в общем статическом буфере (httpBuf) и только в конце
+    // делаем одну строку: посимвольный += перестраивал буфер десятки раз и
+    // дробил heap. Отдельного rbuf больше нет — plainByIp() делит тот же
+    // буфер, и оба вызываются только из сетевого потока.
     size_t rlen = 0;
     bool truncated = false;
     unsigned long deadline = millis() + (quick ? 2000 : 3000);
     while (millis() < deadline) {
       while (cli->available()) {
         int ch = cli->read();
-        if (rlen < MAX_RESPONSE_BYTES) rbuf[rlen++] = (char)ch;
+        if (rlen < MAX_RESPONSE_BYTES) httpBuf[rlen++] = (char)ch;
         else { truncated = true; break; }
       }
       if (truncated) break;
@@ -485,8 +496,8 @@ static int request(const char* method, const String& pathAndQuery, const char* b
       delay(1);
     }
     cli->stop();
-    rbuf[rlen] = 0;
-    response = rbuf;
+    httpBuf[rlen] = 0;
+    response = httpBuf;
 
     if (truncated) {
       Serial.printf("[srv] response exceeds %u bytes; discarded (heap=%u)\n",
@@ -601,20 +612,19 @@ static int plainByIp(const String& host, const IPAddress& ip, const String& req,
   c.print(req);
   c.flush();
 
-  static char prb[2049];
   size_t rlen = 0;
   unsigned long deadline = millis() + timeoutMs;
   while (millis() < deadline) {
     while (c.available()) {
       int ch = c.read();
-      if (rlen < sizeof(prb) - 1) prb[rlen++] = (char)ch;
+      if (rlen < sizeof(httpBuf) - 1) httpBuf[rlen++] = (char)ch;
     }
     if (!c.connected() && !c.available()) break;
     delay(1);
   }
   c.stop();
-  prb[rlen] = 0;
-  response = prb;
+  httpBuf[rlen] = 0;
+  response = httpBuf;
   int sp = response.indexOf(' ');
   return sp > 0 ? response.substring(sp + 1, sp + 4).toInt() : -3;
 }
