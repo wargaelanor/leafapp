@@ -1806,12 +1806,37 @@ class Api(BaseHTTPRequestHandler):
                               (now(), int(aid), dev["id"]))
                 except (TypeError, ValueError):
                     pass
-            # Команда, отданная плате больше 10 минут назад без подтверждения,
-            # скорее всего потеряна (плата перезагрузилась/уснула посреди OTA):
-            # возвращаем её в очередь, чтобы обновление дошло.
+            # Команды старше 10 минут без подтверждения считаем потерянными
+            # (плата уснула посреди отправки) и возвращаем в очередь — кроме
+            # fw_update. Плата при OTA перезагружается ДО подтверждения, поэтому
+            # скачавшая образ fw_update вечно висел бы «delivered» и
+            # переотправлялся: каждое повторение — скачивание 2 МБ (рвёт Wi-Fi)
+            # и ребут каждые 10 минут. Вердикт — по версии, которую плата сама
+            # сообщает в этом sync: совпала с образом из URL — команда выполнена.
+            stale = c.execute(
+                "SELECT id,args FROM commands"
+                " WHERE device_id=? AND status='delivered' AND name='fw_update'"
+                " AND delivered_at < ?",
+                (dev["id"], now() - 600),
+            ).fetchall()
+            for row in stale:
+                try:
+                    url = str(json.loads(row["args"] or "{}").get("url") or "")
+                except (ValueError, TypeError):
+                    url = ""
+                mver = re.search(r"(?:FR-2can|FR-TCall|t2can|tcall)[.-]\d+", url, re.I)
+                fw_now = ((fw or dev["fw"]) or "").strip().lower()
+                if mver and mver.group(0).lower() in fw_now:
+                    c.execute("UPDATE commands SET status='done', acked_at=?,"
+                              " result='{\"note\":\"board already on target fw\"}' WHERE id=?",
+                              (now(), row["id"]))
+                else:
+                    c.execute("UPDATE commands SET status='failed', acked_at=?,"
+                              " result='{\"error\":\"no ack, not auto-requeued (OTA)\"}' WHERE id=?",
+                              (now(), row["id"]))
             c.execute(
                 "UPDATE commands SET status='queued', delivered_at=NULL"
-                " WHERE device_id=? AND status='delivered' AND delivered_at < ?",
+                " WHERE device_id=? AND status='delivered' AND name<>'fw_update' AND delivered_at < ?",
                 (dev["id"], now() - 600),
             )
             # A scheduled climate command must never execute hours after its

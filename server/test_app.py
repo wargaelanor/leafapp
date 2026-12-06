@@ -305,6 +305,53 @@ class ApiContractTests(unittest.TestCase):
         status, result, _ = self.request("GET", "/api/fw/latest?board=bogus")
         self.assertEqual(status, 400)
 
+    def test_delivered_fw_update_is_never_requeued(self):
+        """The board reboots before acking fw_update. A blind 10-minute
+        requeue made the server re-flash the same image forever: every round
+        cost a 2 MB download (which broke Wi-Fi) and a reboot."""
+        status, enrolled, _ = self.request("POST", "/api/device/enroll", {
+            "serial": "ota-loop-serial", "login": "ota-loop-board", "fw": "FR-2can.214"})
+        self.assertEqual(status, 200)
+        headers = {"Authorization": "Bearer " + enrolled["device_token"]}
+        t = app.now()
+        with app.db_lock, app.db() as c:
+            done_cmd = c.execute(
+                "INSERT INTO commands(device_id,name,args,status,created_at,delivered_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (enrolled["device_id"], "fw_update",
+                 json.dumps({"url": "http://192.168.1.90:8090/fw/FR-2can.215.bin"}),
+                 "delivered", t - 700, t - 700)).lastrowid
+            other_cmd = c.execute(
+                "INSERT INTO commands(device_id,name,args,status,created_at,delivered_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (enrolled["device_id"], "refresh", "{}", "delivered", t - 700, t - 700)).lastrowid
+
+        # Board reports the target version in this sync: the OTA is complete.
+        status, result, _ = self.request("POST", "/api/device/sync",
+                                        {"ts": t, "soc": 70, "fw": "FR-2can.215"}, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["cmd"]["id"], other_cmd)   # lost plain command requeued
+        with app.db_lock, app.db() as c:
+            self.assertEqual(c.execute("SELECT status FROM commands WHERE id=?",
+                                       (done_cmd,)).fetchone()[0], "done")
+            self.assertEqual(c.execute("SELECT status FROM commands WHERE id=?",
+                                       (other_cmd,)).fetchone()[0], "delivered")
+
+        # Version mismatch: still never auto-requeued, just failed for the admin.
+        with app.db_lock, app.db() as c:
+            bad_cmd = c.execute(
+                "INSERT INTO commands(device_id,name,args,status,created_at,delivered_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (enrolled["device_id"], "fw_update",
+                 json.dumps({"url": "https://host/fw/FR-2can.220.bin"}),
+                 "delivered", t - 700, t - 700)).lastrowid
+        status, _, _ = self.request("POST", "/api/device/sync",
+                                    {"ts": t + 20, "soc": 70, "fw": "FR-2can.215"}, headers)
+        self.assertEqual(status, 200)
+        with app.db_lock, app.db() as c:
+            self.assertEqual(c.execute("SELECT status FROM commands WHERE id=?",
+                                       (bad_cmd,)).fetchone()[0], "failed")
+
     def test_plain_port_serves_firmware_at_root(self):
         """Boards up to FR-2can.215 cut the path off URLs with an explicit
         port, so plain-OTA downloads arrive as GET / — must be the image."""
