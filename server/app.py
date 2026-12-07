@@ -2683,7 +2683,7 @@ class Api(BaseHTTPRequestHandler):
         except ValueError:
             days = 90
         since = now() - days * 86400
-        with db_lock, db() as c:
+        with read_db() as c:
             rows = c.execute(
                 "SELECT * FROM dev_sessions WHERE device_id=? AND"
                 " COALESCE(ended_at,started_at)>=? ORDER BY COALESCE(started_at,ended_at)",
