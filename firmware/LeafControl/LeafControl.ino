@@ -29,7 +29,7 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.218"
+#define LEAF_FIRMWARE_VERSION "FR-2can.219"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: EV-CAN decodes outside sweeps (no deaf gaps), dense LAN telemetry 3 s"
 #endif
 
@@ -412,7 +412,10 @@ void restoreFromRtc() {
   currentFanSpeed = rtcState.cachedFan;
   lockState = rtcState.cachedLock;
   currentChargerState = (ChargerState)rtcState.cachedCharger;
-  isChargingNow = rtcState.cachedFlags & 0x01;
+  // RTC values are display-only until fresh CAN frames arrive after wake.
+  // Reusing cached charger/pack validity here can create a fake charge or
+  // make the trip logger account energy from a previous sleep period.
+  isChargingNow = false;
   isHvacOn = rtcState.cachedFlags & 0x02;
   isHeatingEnabled = rtcState.cachedFlags & 0x04;
   isCoolingEnabled = rtcState.cachedFlags & 0x08;
@@ -421,7 +424,8 @@ void restoreFromRtc() {
   evData.gids = rtcState.cachedGids;
   evData.packVoltage = rtcState.cachedPackV;
   evData.packCurrent = rtcState.cachedPackI;
-  evData.packDataValid = rtcState.cachedFlags & 0x10;
+  evData.packDataValid = false;
+  evData.packVoltageValid = false;
   evData.ambientTemp = rtcState.cachedAmbient;
   evData.vehicleOn = rtcState.cachedVehicleOn;
   evData.odometerKm = rtcState.cachedOdometerKm;
@@ -2889,7 +2893,8 @@ void loop() {
   // Signed compare handles millis() wraparound; no reboot during OTA upload
   if (rebootPendingAt != 0 && !otaInProgress && (long)(millis() - rebootPendingAt) >= 0) {
     Serial.println("### Rebooting after settings save ###");
-    tripLogFinishOpen("reboot");
+    // An open trip is persisted in RTC and must wait for a fresh READY OFF
+    // edge after reboot; do not manufacture a boundary here.
     recordSoftwareRestart(rebootPendingReason);
     delay(100);
     ESP.restart();
@@ -2994,8 +2999,7 @@ void loop() {
       Serial.printf("### Deep sleep: idle %llu s, wake in %llu min ###\n",
                     (unsigned long long)rtcState.idleSec,
                     (unsigned long long)intervalMin);
-      // Не терять открытую поездку при уходе в сон.
-      tripLogFinishOpen("sleep");
+      // The open trip is persisted in RTC and remains open across sleep.
       modemPowerOffNow();
       saveToRtc();
       esp_sleep_enable_timer_wakeup(intervalMin * 60ULL * 1000000ULL);

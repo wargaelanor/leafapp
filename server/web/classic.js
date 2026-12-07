@@ -207,7 +207,8 @@
 
   async function loadStats() {
     try {
-      const d = await api('/api/stats?device=' + (await currentDevice()) + '&days=' + statsDays);
+      const device = (window.__leafStatus && window.__leafStatus.device_id) || await currentDevice();
+      const d = await api('/api/stats?device=' + encodeURIComponent(device || '') + '&days=' + statsDays);
       statsCache = d;
       renderStats(d);
     } catch (e) {
@@ -218,7 +219,7 @@
 
   async function currentDevice() {
     try {
-      const j = await api('/api/status');
+      const j = window.__leafStatus || await api('/api/status');
       return j && j.device ? encodeURIComponent(j.device) : '';
     } catch { return ''; }
   }
@@ -1243,7 +1244,7 @@
       }
     } catch (e) { /* не критично */ }
     try {
-      const st = await api('/api/status');
+      const st = window.__leafStatus || await api('/api/status');
       online = !!(st && st.online);
     } catch (e) { /* не критично */ }
     box.innerHTML =
@@ -1889,7 +1890,7 @@
 
   async function refreshDeviceChip() {
     try {
-      const j = await api('/api/status');
+      const j = window.__leafStatus || await api('/api/status');
       const el = document.getElementById('dev-chip-name');
       if (el) el.textContent = j.device_name || j.device || 'Машина';
       if (j && j.device_id) window.__leafDeviceId = j.device_id;

@@ -287,7 +287,9 @@ class LeafMonitorService : Service() {
         scope.launch {
             // Server mode: the server queues the command for the board, so it
             // works from any network and needs no direct access to the car.
-            if (Settings.mode == "server" && path.isNotEmpty()) {
+            val serverTransport = Settings.mode == "server" ||
+                (Settings.mode == "auto" && LeafRepo.state.value.transport == "server")
+            if (serverTransport && path.isNotEmpty()) {
                 val ok = ServerApi.command(this@LeafMonitorService, path)
                 reportCommand(if (ok) "Команда отправлена на сервер" else "Сервер не принял команду")
                 return@launch

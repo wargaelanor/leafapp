@@ -1,6 +1,7 @@
 #include "canLeafZE1.h"
 #include "vehicleProfile.h"
 #include "evCanLeaf.h"
+#include "tripLog.h"
 #include "udsLeaf.h"
 #include <Arduino.h>
 #include <cstring>
@@ -127,8 +128,13 @@ void handleDoorsAndLocksMessage(const uint8_t* data, uint8_t len) {
     handleDoorStatus(fl, fr, rl, rr, trunk);
     handleLockStatus(locked);
     handleHeadlightsStatus(lightsOn);
-    if (carState == 3) handleEvVehicleOn(true);
-    else if (carState == 0) handleEvVehicleOn(false);
+    if (carState == 3) {
+        handleEvVehicleOn(true);
+        tripLogNoteReady(true);
+    } else if (carState == 0) {
+        handleEvVehicleOn(false);
+        tripLogNoteReady(false);
+    }
     // OVMS stops repeating as soon as the requested lock state is observed.
     if ((activeSequence == CanSequence::LOCK_DOORS && locked) ||
         (activeSequence == CanSequence::UNLOCK_DOORS && !locked)) {

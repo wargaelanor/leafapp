@@ -13,6 +13,9 @@ void tripLogReplayConfirmed();
 
 // Закрыть открытую поездку (перед сном/перезагрузкой).
 void tripLogFinishOpen(const char* reason);
+// Called only from a fresh passive 0x60D READY transition. These edges are
+// deliberately separate from cached vehicle state used by the UI.
+void tripLogNoteReady(bool ready);
 
 bool tripLogIsDriving();     // true while a trip is being recorded
 bool tripLogIsCharging();    // true while a charge session is being recorded

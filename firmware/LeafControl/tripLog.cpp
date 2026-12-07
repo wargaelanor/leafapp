@@ -77,18 +77,10 @@ static float tripOdoStart = 0;
 static float tripSocStart = -1;
 static float tripSocEnd = -1;
 static float tripKwh = 0, tripKwhDay = 0, tripKwhNight = 0;
-static unsigned long tripMoveMs = 0;      // последнее движение
-static unsigned long tripOffSinceMs = 0;  // с какого момента машина «не готова»
-static bool tripPending = false;          // едем, но ещё меньше 100 м
-static uint32_t tripPendEpoch = 0;
-static unsigned long tripPendMs = 0;
-static float tripPendOdo = 0;
-static float tripPendSoc = -1;
-// Пробег, посчитанный по скорости: одометр машины шагает целыми километрами,
-// и короткая поездка по нему дала бы 0 км.
+static bool tripReadySeen = false;
+static bool tripReady = false;
+static unsigned long tripReadyMs = 0;
 static float tripKmSpeed = 0;
-static float pendingKmSpeed = 0;
-static unsigned long pendingLastMs = 0;
 // Слабейшая ячейка за поездку: минимум напряжений, замеченный в любом свежем
 // замере BMS внутри интервала. Это диагностика ВВБ — просевшая ячейка
 // видна именно под нагрузкой, поэтому значение ищется по всей поездке.
@@ -309,24 +301,23 @@ void tripLogInit() {
   // Replay all persisted records after boot. Server-side deduplication makes
   // this safe even when older entries were missed before a newer upload.
 
-  // Плата перезагрузилась посреди поездки — записываем то, что успели накопить.
+  // Keep an open trip open across reboot/sleep. It must not be converted into
+  // a synthetic history record: only a fresh READY OFF edge closes it.
   if (rtcTripActive) {
-    rtcTripActive = 0;
-    uint32_t endEpoch = epochNow();
-    float km = (rtcTripOdoLast > 0 && rtcTripOdoStart > 0) ? (rtcTripOdoLast - rtcTripOdoStart) : 0;
-    if (km < 0) km = 0;
-    if (rtcTripStart > 0 && km >= 0.2f) {
-      char line[200];
-      snprintf(line, sizeof(line),
-               "{\"s\":%lu,\"e\":%lu,\"d\":%lu,\"k\":%.2f,\"w\":%.3f,\"wd\":%.3f,\"wn\":%.3f,\"s0\":%d,\"s1\":%d,\"r\":\"restored\"}",
-               (unsigned long)rtcTripStart, (unsigned long)(endEpoch ? endEpoch : rtcTripStart),
-               (unsigned long)((endEpoch > rtcTripStart) ? (endEpoch - rtcTripStart) : 0),
-               km, rtcTripKwh, rtcTripKwh, 0.0f,
-               (int)rtcTripSocStart, -1);
-      appendRecord(TRIPS_PATH, TRIPS_LIMIT, line);
-      serverApiOnRecord("trip", line);
-      Serial.printf("[log] restored trip %.2f km after reboot\n", km);
-    }
+    tripActive = true;
+    tripStartEpoch = rtcTripStart;
+    tripStartMs = millis();
+    tripOdoStart = rtcTripOdoStart;
+    lastOdo = rtcTripOdoLast;
+    tripSocStart = rtcTripSocStart;
+    tripSocEnd = -1;
+    tripKwh = rtcTripKwh;
+    tripKwhDay = rtcTripKwh;
+    tripKwhNight = 0;
+    accTripMs = rtcTripMs;
+    tripCellMinMv = tripCellWeakNo = tripCellMaxDelta = tripCellMaxMv = -1;
+    Serial.printf("[log] continuing open trip (%.2f km so far)\n",
+                  (double)((lastOdo > tripOdoStart) ? lastOdo - tripOdoStart : 0));
   }
 
   // Продолжаем зарядку, если плата перезагрузилась посреди неё: заряд идёт
@@ -402,7 +393,7 @@ static void finishTrip(const char* reason) {
   // Раньше здесь проходили «поездки» 0.13 км за 5 секунд: плата только
   // перезагрузилась, EV-CAN ещё не пойман, а UDS уже выдавал скорость.
   // Такие огрызки не поездка — они только дробят историю.
-  if (km < 0.2f || durMs < 120000UL) return;
+  if (km < 0.2f) return;
 
   char line[200];
   // "w"/"wd"/"wn" are watt-hours (Wh), not kWh. The PWA stores Wh directly.
@@ -555,7 +546,7 @@ void tripLogTick() {
   // fresh EV-CAN limit as a hint.
   float powerW = (dataOk && v > 0) ? fabsf(v * i) : 0.0f;
   float powerKw = (dataOk && v > 0) ? (v * i) / 1000.0f : 0.0f;
-  bool ready = (evData.vehicleOn == 1);
+  const bool ready = tripReadySeen && tripReady;
 
   float speedKph = evSpeedKph();
   if (speedKph < 0.5f && udsData.speedMs && now - udsData.speedMs < 30000UL &&
@@ -629,119 +620,39 @@ void tripLogTick() {
   // stays 0/-1, and relying on it made the board skip whole drives.
   bool moved = odoMoving;
 
-  // ---- поездки -----------------------------------------------------------
-  // Поездка начинается после 100 м хода и заканчивается только когда машина
-  // выключена. Остановки в пути (с включённой машиной) её больше не делят:
-  // раньше поездку рвало через 3 минуты стоянки, отсюда «1 км + 16 км».
-
-  if (!tripActive && epoch && !charging && speedKph > 0.5f) {
-    if (!tripPending || now - pendingLastMs > 30000UL) {
-      tripPending = true;
-      tripPendEpoch = epoch;
-      tripPendMs = now;
-      tripPendOdo = lastOdo;
-      tripPendSoc = soc;
-      pendingKmSpeed = 0;
-    } else if (dtMs > 0 && dtMs < 30000UL) {
-      pendingKmSpeed += speedKph * ((float)dtMs / 3600000.0f);
+  // READY starts the session even in P. Only a received OFF closes it;
+  // no motion, missing frames and switching to P are not trip boundaries.
+  if (!tripActive && epoch && ready && !charging && !evChargeRaw) {
+    tripActive = true;
+    tripStartMs = tripReadyMs;
+    tripStartEpoch = epoch - (now - tripStartMs) / 1000UL;
+    tripOdoStart = odoMoving ? lastOdo : odo;
+    tripSocStart = tripSocEnd = soc;
+    tripKwh = tripKwhDay = tripKwhNight = 0;
+    tripKmSpeed = 0;
+    accTripMs = now - tripStartMs;
+    tripCellMinMv = tripCellWeakNo = tripCellMaxDelta = tripCellMaxMv = -1;
+  } else if (tripActive) {
+    if (odo > 0) {
+      if (tripOdoStart <= 0) tripOdoStart = odo;
+      lastOdo = odo;
     }
-    pendingLastMs = now;
-  }
-
-  if (!tripActive) {
-    // Триггеры: селектор в D/R/Eco, 5 км/ч, 100 м по скорости или одометру.
-    if (epoch && !charging && !evChargeRaw &&
-        (gearDriving || speeding || pendingKmSpeed >= 0.1f || moved)) {
-      tripActive = true;
-      // Поездку, начатую селектором, отсчитываем от текущего момента: до этого
-      // машина стояла, и «хвост» в минуты нам не нужен.
-      bool usePending = !gearDriving && tripPending;
-      tripStartEpoch = usePending ? tripPendEpoch : epoch;
-      tripStartMs = usePending ? tripPendMs : now;
-      tripOdoStart = usePending ? tripPendOdo : lastOdo;
-      tripSocStart = usePending ? tripPendSoc : soc;
-      tripSocEnd = soc;
-      tripKwh = tripKwhDay = tripKwhNight = 0;
-      tripKmSpeed = usePending ? pendingKmSpeed : 0;
-      tripPending = false;
-      pendingKmSpeed = 0;
-      tripMoveMs = now;
-      tripOffSinceMs = 0;
-      accTripMs = 0;
-      tripCellMinMv = -1;
-      tripCellWeakNo = -1;
-      tripCellMaxDelta = -1;
-      tripCellMaxMv = -1;
-      saveTripToRtc(true);
-      Serial.printf("[log] trip started: %.0f km, %.0f km/h, gear=%d\n",
-                    (double)tripOdoStart, (double)speedKph, (int)udsData.gear);
-    } else if (tripPending && (charging || now - pendingLastMs > 30000UL)) {
-      tripPending = false;
-      pendingKmSpeed = 0;
-    }
-  }
-
-  if (tripActive) {
-    if (dtMs > 0 && dtMs < 30000UL) accTripMs += dtMs;
-    if (dtMs > 0 && dtMs < 30000UL && speedKph > 0.5f) {
-      tripKmSpeed += speedKph * ((float)dtMs / 3600000.0f);
-    }
-    tripNoteCellRead(now);
-    if (moved || speedKph > 0.5f) {
-      tripMoveMs = now;
-      tripOffSinceMs = 0;
-      rtcTripOdoLast = lastOdo;
-    }
-    if (soc >= 0) tripSocEnd = soc;
-    if (wh > 0 && !charging) {
-      tripKwh += wh;
-      if (isNight(epoch)) tripKwhNight += wh; else tripKwhDay += wh;
-      rtcTripKwh = tripKwh;
-    }
-    // Конец поездки — когда машина выключена: селектор в P, либо нет READY,
-    // нет тяги и нет движения. Стоянки в пути (селектор не в P) поездку не
-    // делят: раньше её рвало через 3 минуты и получалось «1 км + 16 км».
-    bool carOff = (gearFresh && udsData.gear == 1) ||
-                  (selFresh && evData.selectorGear == 1) ||
-                  (!ready && powerW < 150.0f &&
-                   !(gearFresh && udsData.gear != 1) &&
-                   !(selFresh && evData.selectorGear != 1));
-    if (!moved && speedKph < 0.5f && !charging && carOff) {
-      if (tripOffSinceMs == 0) {
-        tripOffSinceMs = now;
-        // Short trips end before the 30-minute cells rotation ever fires.
-        // Ask for a fresh full read now: the 10 s grace below is enough for
-        // the cells group to answer and decode before finishTrip().
-        if (getCellReportMode() == 1) bmsRequestCellsNow();
-      }
-    } else {
-      tripOffSinceMs = 0;
-    }
-    // A brief bus gap or a traffic stop is NOT a trip boundary. If all EV
-    // traffic vanishes, wait long enough for reconnection before closing.
-    // Crucially, "never seen since boot" is NOT a bus loss: after an OTA
-    // reboot the CAN sweep takes tens of seconds, and closing here used to
-    // produce a pile of 5-second / 0.1-km records at the start of a drive.
-    // Also never close while UDS still reports real movement.
-    uint32_t canAge = evCanLastFrameAgeSec();
-    bool busLost = !charging && speedKph < 1.0f && accTripMs > 600000UL &&
-                   (!evCanEverSeen() || canAge > 900UL);
-    // Once the car reports off (selector in P, or no READY and no traction),
-    // the drive is over. The old 5-minute grace kept counting a parked car.
-    // A short confirmation only protects against one dropped CAN frame.
-    unsigned long tripGraceMs = 10000UL;
-    if ((tripOffSinceMs != 0 && now - tripOffSinceMs > tripGraceMs) || busLost) {
+    if (tripReadySeen && !tripReady && epoch) {
       finishTrip("off");
-    } else if (charging && accChgMs > 60000UL) {
-      // Машину подключили к зарядке, не «выключив» поездку.
-      finishTrip("charge");
+    } else {
+      if (dtMs > 0 && dtMs < 30000UL) {
+        accTripMs += dtMs;
+        if (speedKph > 0.5f) tripKmSpeed += speedKph * ((float)dtMs / 3600000.0f);
+      }
+      tripNoteCellRead(now);
+      if (soc >= 0) tripSocEnd = soc;
+      if (wh > 0 && !charging) {
+        tripKwh += wh;
+        if (isNight(epoch)) tripKwhNight += wh; else tripKwhDay += wh;
+      }
     }
   }
 
-  // ---- климат ------------------------------------------------------------
-  // Климат считаем по фактическому расходу, а не по флагу READY: на этой
-  // машине vehicleOn врёт, и предпрогрев на стоянке из-за него не попадал в
-  // журнал вовсе. Условие — машина стоит, не заряжается, идёт заметный ток.
   bool parkedIdle = !moved && speedKph < 0.5f && !charging && !evChargeRaw &&
                     !tripActive;
   static uint8_t climSeen = 0, climStop = 0;
@@ -819,6 +730,10 @@ void tripLogTick() {
     else if (full) finishCharge("full");
   }
 
+  // Persist the accumulated open trip as well as the charge/climate sessions;
+  // reboot and deep sleep must not turn an open trip into a phantom boundary.
+  if (odo > 0) lastOdo = odo;
+  if (tripActive) saveTripToRtc(true);
   saveSessionsToRtc();
 
   // Признак активной сессии для авто-записи CAN: машина отвечает по шине и
@@ -836,12 +751,20 @@ void tripLogTick() {
     serverApiHistSample(soc, kw, evData.batteryTemp, speedKph);
   }
 
-  if (odo > 0) lastOdo = odo;
 }
 
 // Закрыть открытую поездку перед сном или перезагрузкой.
 void tripLogFinishOpen(const char* reason) {
   if (tripActive) finishTrip(reason);
+}
+
+void tripLogNoteReady(bool ready) {
+  unsigned long now = millis();
+  if (!tripReadySeen || ready != tripReady) {
+    tripReadySeen = true;
+    tripReady = ready;
+    tripReadyMs = now;
+  }
 }
 
 bool tripLogIsDriving() {

@@ -337,6 +337,23 @@ def db():
         conn.close()
 
 
+@contextmanager
+def read_db():
+    """Read connection for WAL-safe queries; never serialize behind write lock.
+
+    Heavy history/statistics reads must not hold the process-wide write mutex:
+    SQLite WAL already gives readers a consistent snapshot while sync/commands
+    continue in their short write transactions.
+    """
+    conn = connect()
+    try:
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        yield conn
+    finally:
+        conn.close()
+
+
 def session_meta(row):
     try:
         return json.loads(row["meta"] or "{}")
@@ -2310,15 +2327,22 @@ class Api(BaseHTTPRequestHandler):
         if not d:
             return self.json(200, [])
         kind = "trip" if path.endswith("trips") else "charge"
-        with db_lock, db() as c:
+        with read_db() as c:
             rows = c.execute(
                 "SELECT * FROM dev_sessions WHERE device_id=? AND kind=? "
                 "ORDER BY COALESCE(ended_at,started_at) DESC LIMIT 500",
                 (d["id"], kind),
             ).fetchall()
-            rows = augment_rows_with_samples(c, rows, d["id"],
-                                             now() - 365 * 86400, now() + 300)
-            rows = [r for r in rows if r["kind"] == kind]
+            if kind == "trip":
+                rows = canonical_sessions(rows)
+                if rows:
+                    start = min(session_bounds(r)[0] for r in rows)
+                    end = max(session_bounds(r)[1] for r in rows)
+                    rows = trim_trips_with_samples(c, rows, d["id"], max(0, start - 300), end + 300)
+            else:
+                rows = augment_rows_with_samples(c, rows, d["id"],
+                                                 now() - 365 * 86400, now() + 300)
+                rows = [r for r in rows if r["kind"] == kind]
         out = []
         for r in canonical_sessions(rows):
             wh = (r["energy_kwh"] or 0) * 1000.0
@@ -2458,7 +2482,7 @@ class Api(BaseHTTPRequestHandler):
             return self.err(404, "device not found")
         days = int(q.get("days", "0"))
         since = now() - days * 86400 if days > 0 else 0
-        with db_lock, db() as c:
+        with read_db() as c:
             all_rows = c.execute(
                 "SELECT * FROM dev_sessions WHERE device_id=? "
                 "ORDER BY COALESCE(ended_at,started_at) DESC LIMIT 2000",
@@ -2688,7 +2712,7 @@ class Api(BaseHTTPRequestHandler):
             return self.err(400, "bad range")
         if ts_to <= ts_from:
             return self.json(200, {"points": []})
-        with db_lock, db() as c:
+        with read_db() as c:
             # A client-chosen window used to load the whole history into RAM
             # (365 days of 5-second samples is hundreds of thousands of rows).
             # Count first, then fetch at most SAMPLES_MAX points with a
@@ -2943,7 +2967,7 @@ class Api(BaseHTTPRequestHandler):
             return self.err(404, "device not found")
         days = min(int(q.get("days", "30")), 365)
         since = now() - days * 86400
-        with db_lock, db() as c:
+        with read_db() as c:
             rows = c.execute(
                 "SELECT * FROM dev_sessions WHERE device_id=? AND COALESCE(ended_at,started_at)>=?"
                 " ORDER BY COALESCE(ended_at,started_at) DESC LIMIT 1000",

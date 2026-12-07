@@ -128,6 +128,56 @@ class ApiContractTests(unittest.TestCase):
                                 (dev,)).fetchone()
         self.assertEqual(expired["status"], "expired")
 
+    def test_slow_trip_history_does_not_block_device_sync(self):
+        from unittest.mock import patch
+
+        t = app.now()
+        with app.db_lock, app.db() as c:
+            uid = c.execute("INSERT INTO users(username,pass_hash,role,created_at) VALUES(?,?,?,?)",
+                            ("concurrent-owner", "unused", "owner", t)).lastrowid
+            c.execute("INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                      ("concurrent-cookie", uid, t, t + 600))
+            did = c.execute("INSERT INTO devices(serial,login,device_token,owner_id,status,created_at) VALUES(?,?,?,?,?,?)",
+                            ("concurrent-board", "concurrent-board", "concurrent-token", uid, "active", t)).lastrowid
+            c.execute("INSERT INTO dev_sessions(device_id,kind,started_at,ended_at,distance_km) VALUES(?,?,?,?,?)",
+                      (did, "trip", t - 100, t - 10, 1))
+        entered, release, synced = threading.Event(), threading.Event(), threading.Event()
+        results = {}
+        original = app.trim_trips_with_samples
+
+        def slow_trim(*args):
+            entered.set()
+            release.wait(5)
+            return original(*args)
+
+        def history():
+            results["history"] = self.request("GET", "/api/trips",
+                                              headers={"Cookie": "leaf_session=concurrent-cookie"})
+
+        def sync():
+            try:
+                results["sync"] = self.request("POST", "/api/device/sync", {"ts": t, "soc": 50},
+                                               {"Authorization": "Bearer concurrent-token"})
+            finally:
+                synced.set()
+
+        with patch.object(app, "trim_trips_with_samples", slow_trim):
+            h = threading.Thread(target=history)
+            s = threading.Thread(target=sync)
+            h.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                s.start()
+                self.assertTrue(synced.wait(2), "device sync was blocked by trip history")
+                self.assertEqual(results["sync"][0], 200)
+            finally:
+                release.set()
+                h.join(6)
+                if s.ident is not None:
+                    s.join(6)
+        self.assertEqual(results["history"][0], 200)
+        self.assertEqual(results["history"][1][0]["k"], 1)
+
     def test_connectivity_logging(self):
         t = app.now()
         with app.db_lock, app.db() as c:

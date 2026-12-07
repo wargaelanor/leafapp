@@ -653,17 +653,19 @@ static bool modemHttpReady() {
 
 static bool modemHttp(int method, const String& path, const char* body,
                       String& resp, int& code) {
-  String host = String(cfgBase);
-  int p = host.indexOf("://");
-  if (p >= 0) host = host.substring(p + 3);
-  p = host.indexOf('/');
-  if (p >= 0) host = host.substring(0, p);
+  String host;
+  uint16_t ignoredPort = LEAF_PLAIN_PORT;
+  String ignoredPath;
+  splitUrl(cfgBase, host, ignoredPort, ignoredPath);
   // У AT+HTTP нельзя задать свой заголовок Authorization, поэтому токен платы
   // передаём параметром в URL (этот порт открыт только для /api/device/*).
   String full = path;
   full += (full.indexOf('?') >= 0) ? "&" : "?";
   full += "token=";
   full += cfgToken;
+  // SIM800 uses the dedicated plain listener; never append a second port to
+  // a configured host such as host:8080. The cellular endpoint must be the
+  // externally reachable LEAF_PLAIN_PORT mapping.
   String url = String("http://") + host + ":" + String(LEAF_PLAIN_PORT) + full;
   // Пока идёт HTTP, менеджер модема не должен слать свои AT (опрос вызовов),
   // иначе ответы перемешиваются и HTTPINIT/HTTPACTION ломаются.
@@ -1082,7 +1084,9 @@ struct CmdBox {
 
 static portMUX_TYPE mboxMux = portMUX_INITIALIZER_UNLOCKED;
 static CmdBox inbox;
+static CmdBox deferredInbox;
 static volatile bool inboxReady = false;
+static volatile bool deferredReady = false;
 static volatile bool inflight = false;
 static int inflightId = 0;
 static char inflightName[28] = {0};
@@ -1130,6 +1134,15 @@ void serverApiCommandPump() {
     if (ok && !strcmp(inflightName, "unlock")) ok = (lockState == 0);
     mailboxComplete(ok);
     return;
+  }
+  if (!inboxReady) {
+    portENTER_CRITICAL(&mboxMux);
+    if (deferredReady && !inflight) {
+      inbox = deferredInbox;
+      deferredReady = false;
+      inboxReady = true;
+    }
+    portEXIT_CRITICAL(&mboxMux);
   }
   if (!inboxReady) return;
   if (activeSequence != CanSequence::NONE) return;
@@ -1708,8 +1721,15 @@ static bool syncRequest() {
       }
 
       portENTER_CRITICAL(&mboxMux);
-      inbox = cmd;
-      inboxReady = true;
+      if (!inboxReady && !inflight) {
+        inbox = cmd;
+        inboxReady = true;
+      } else if (!deferredReady) {
+        deferredInbox = cmd;
+        deferredReady = true;
+      } else {
+        Serial.printf("[srv] command %d deferred mailbox full\n", cmd.id);
+      }
       portEXIT_CRITICAL(&mboxMux);
     }
   }

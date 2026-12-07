@@ -1122,7 +1122,8 @@ const S = { soc:-1, cabin:-99, charging:false, charger:'', hvac:false, lock:-1,
   isoc:-1, irange:-1, btemp:-99, cdelta:-1,
   odo:0, vin:'', hvacTimer:0, lights:-1, gps:null, fw:'', fwDesc:'' };
 let mode = 'local'; // 'local' | 'mqtt'
-let onBoard = true; // true only when served from the board itself (local /api/status works)
+let onBoard = true; // The server exposes the board-compatible API, including history.
+window.__leafStatus = null;
 let lastUpdate = 0;
 let client = null;
 let cfg = null;
@@ -1411,9 +1412,10 @@ async function pollLocal(){
   if(pollBusy) return; // no overlapping requests if the board hangs
   pollBusy = true;
   try{
-    const r = await fetch('/api/status', {signal:fetchTimeout(5000)});
+    const r = await fetch('/api/status', {signal:fetchTimeout(5000), cache:'no-store'});
     if(!r.ok) throw 0;
     const j = await r.json();
+    window.__leafStatus = j;
     S.fw=j.fw||''; S.fwDesc=j.fw_desc||'';
     if(S.fw){ $('about-fw').style.display='block'; $('about-fw').textContent='Прошивка платы: '+S.fw; }
     S.soc=j.soc; S.cabin=j.cabin; S.charging=!!j.charging; S.charger=j.charger||'';
@@ -3199,18 +3201,16 @@ async function boot(){
   // A private/local origin is itself enough to expose board-only navigation.
   // /api/status can take several seconds while a busy CAN queue is drained, so
   // never hide OTA/developer controls merely because a short probe timed out.
-  if(isBoardHost()) enableBoardUi();
-  // Confirm the board API, otherwise fall back to MQTT on public hosting.
-  try{
-    const ac=new AbortController();
-    setTimeout(()=>ac.abort(),20000);
-    const r=await fetch('/api/status',{signal:ac.signal,cache:'no-store'});
-    if(r.ok){ enableBoardUi(); pollLocal(); setInterval(pollLocal,3000);
-      return; }
-  }catch(e){}
-  if(onBoard){ pollLocal(); setInterval(pollLocal,3000); return; }
-  if(loadCfg()){ mqttConnect(); $('more-mode').textContent='MQTT'; }
-  else { updateBadge(); $('more-mode').textContent='Не настроено — нажмите Настройки'; openSettings(); }
+  // pollLocal() is the first status request on a confirmed board host; do not
+  // make a blocking detection request and then immediately poll the same API.
+  if(isBoardHost()){
+    enableBoardUi(); pollLocal(); setInterval(pollLocal,3000);
+    return;
+  }
+  // The server exposes the same status API. Start polling asynchronously
+  // without probing or enabling board-only controls.
+  $('more-mode').textContent='Сервер';
+  pollLocal(); setInterval(pollLocal,3000);
 }
 updateTracksToggle();
 boot();
