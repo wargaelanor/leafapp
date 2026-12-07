@@ -1487,7 +1487,11 @@ function netTypeLabel(){
 function updateBadge(){
   if(DEMO){ setConn('on','Online'); return; }
   if(client && client.connected){ setConn('on','Online'); return; }
-  if(onBoard && lastUpdate && Date.now()-lastUpdate < 10000){ setConn('on','Online'); return; }
+  if(onBoard && lastUpdate && Date.now()-lastUpdate < 10000){
+    const online = window.__leafStatus && window.__leafStatus.online;
+    if(online === false){ setConn('warn','Плата не на связи'); return; }
+    setConn('on','Online'); return;
+  }
   if(navigator.onLine){ setConn('warn',netTypeLabel()); return; }
   setConn('off','Offline');
 }

@@ -80,6 +80,7 @@ static float tripKwh = 0, tripKwhDay = 0, tripKwhNight = 0;
 static bool tripReadySeen = false;
 static bool tripReady = false;
 static unsigned long tripReadyMs = 0;
+static unsigned long tripReadyFrameMs = 0;
 static float tripKmSpeed = 0;
 // Слабейшая ячейка за поездку: минимум напряжений, замеченный в любом свежем
 // замере BMS внутри интервала. Это диагностика ВВБ — просевшая ячейка
@@ -546,7 +547,7 @@ void tripLogTick() {
   // fresh EV-CAN limit as a hint.
   float powerW = (dataOk && v > 0) ? fabsf(v * i) : 0.0f;
   float powerKw = (dataOk && v > 0) ? (v * i) / 1000.0f : 0.0f;
-  const bool ready = tripReadySeen && tripReady;
+  const bool ready = tripReadySeen && tripReady && now - tripReadyFrameMs < 30000UL;
 
   float speedKph = evSpeedKph();
   if (speedKph < 0.5f && udsData.speedMs && now - udsData.speedMs < 30000UL &&
@@ -760,11 +761,12 @@ void tripLogFinishOpen(const char* reason) {
 
 void tripLogNoteReady(bool ready) {
   unsigned long now = millis();
-  if (!tripReadySeen || ready != tripReady) {
-    tripReadySeen = true;
-    tripReady = ready;
+  if (!tripReadySeen || ready != tripReady || now - tripReadyFrameMs >= 30000UL) {
     tripReadyMs = now;
   }
+  tripReadyFrameMs = now;
+  tripReadySeen = true;
+  tripReady = ready;
 }
 
 bool tripLogIsDriving() {

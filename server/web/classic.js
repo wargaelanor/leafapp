@@ -207,8 +207,8 @@
 
   async function loadStats() {
     try {
-      const device = (window.__leafStatus && window.__leafStatus.device_id) || await currentDevice();
-      const d = await api('/api/stats?device=' + encodeURIComponent(device || '') + '&days=' + statsDays);
+      const device = window.__leafStatus && window.__leafStatus.device_id;
+      const d = await api('/api/stats?days=' + statsDays + (device ? '&device=' + encodeURIComponent(device) : ''));
       statsCache = d;
       renderStats(d);
     } catch (e) {
