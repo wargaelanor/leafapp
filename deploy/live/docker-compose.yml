@@ -33,6 +33,7 @@ services:
       - ./data:/data
     ports:
       - "${LEAF_PORT:-8080}:8080"
+      - "${LEAF_PLAIN_PORT:-8090}:8090"
     # ВАЖНО: command задан одной строкой без $ и кавычек —
     # TrueNAS ломает многострочные command-блоки.
     command: ["sh", "-c", "mkdir -p /data; rm -rf /tmp/leafapp; wget -O /tmp/a.tgz https://codeload.github.com/wargaelanor/leafapp/tar.gz/refs/heads/sim800; tar xzf /tmp/a.tgz -C /tmp; cd /tmp/leafapp-sim800/server; python app.py"]

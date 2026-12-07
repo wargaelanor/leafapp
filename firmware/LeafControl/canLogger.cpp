@@ -33,6 +33,7 @@ static uint32_t recordingStartedMs = 0;
 static bool recording = false;
 static bool full = false;
 static bool fsReady = false;
+static bool fsAttempted = false;
 
 static bool autoSession = false;
 static bool autoHeld = false;
@@ -44,6 +45,8 @@ static char sessionPath[40] = "/canlog.bin";
 
 static bool mountFs() {
   if (fsReady) return true;
+  if (fsAttempted) return false;
+  fsAttempted = true;
   // Никогда не форматируем раздел: на нём же лежит история поездок.
   fsReady = FFat.begin(false);
   if (fsReady) capacityRecords = (FFat.totalBytes() - 4096U) / sizeof(CanLogRecord);
