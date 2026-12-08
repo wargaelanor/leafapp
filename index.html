@@ -146,7 +146,7 @@ body{background:var(--bg);font-family:'NissanBrand',-apple-system,BlinkMacSystem
    band as the press feedback (.hold-progress.hold-ring): same inset, same
    radial mask, so thickness and radius cannot drift apart the way an SVG
    stroke-width could against a hand-picked viewBox. */
-.rbtn .ring{position:absolute;inset:-5px;border-radius:50%;pointer-events:none;
+.rbtn .ring{position:absolute;inset:-5px;border-radius:50%;pointer-events:none;z-index:1;
   -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px));
   mask:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px))}
 .ring .ring-bg{position:absolute;inset:0;background:var(--line)}
@@ -212,7 +212,7 @@ html[data-theme="dark"] .dur-btns button.on{color:#08121a}
 .hold-target{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;touch-action:pan-y}
 .hold-visual{position:relative!important}
 .rbtn.hold-visual{position:absolute!important}
-.hold-progress{position:absolute;pointer-events:none;opacity:0;transition:opacity .12s}
+.hold-progress{position:absolute;pointer-events:none;opacity:0;transition:opacity .12s;z-index:2}
 .hold-target.holding .hold-progress{opacity:1}
 .hold-target.holding .hold-visual{transform:scale(.96)}
 .hold-progress.hold-ring{inset:-5px;border-radius:50%;background:conic-gradient(#0077ac calc(var(--hold,0)*1%),rgba(0,119,172,.12) 0);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px));mask:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px))}
@@ -1358,9 +1358,9 @@ function renderNow(){
   $('rm-lock').textContent = S.lock===1?'Заблокировано':(S.lock===0?'Открыто':'—');
   $('rm-updated').textContent = lastUpdate ? 'Обновлено: '+new Date(lastUpdate).toLocaleTimeString('ru-RU') : 'Обновлено: никогда';
   $('rb-climate').classList.toggle('on', S.hvac);
-  // The countdown lives on the climate button: the SVG ring depletes
-  // counter-clockwise (dashoffset grows), the label carries the minutes left
-  // (or ∞ when the board runs climate without a timer).
+  // The countdown lives on the climate button: the same masked conic band as
+  // the press feedback shrinks (--clim 1 → 0), the label carries the minutes
+  // left (or ∞ when the board runs climate without a timer).
   const hvacLeft = S.hvacTimer > 0 ? S.hvacTimer : 0;
   if(hvacLeft > 0 && S.hvac && hvacTotal < hvacLeft) hvacTotal = hvacLeft;  // first sample sets the scale
   const hvacFrac = (S.hvac && hvacLeft > 0 && hvacTotal > 0)
