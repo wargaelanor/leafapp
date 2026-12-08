@@ -82,6 +82,7 @@ void executeCommand(char* cmd) {
             else if (strcmp(key, "sleep_after_h") == 0) Serial.println(getSleepAfterHours());
             else if (strcmp(key, "wake_fast_min") == 0) Serial.println(getWakeFastMinutes());
             else if (strcmp(key, "charge_limit_pct") == 0) Serial.println(getChargeLimitPct());
+             else if (strcmp(key, "climate_minutes") == 0) Serial.println(getClimateMinutes());
              else if (strcmp(key, "wake_slow_min") == 0) Serial.println(getWakeSlowMinutes());
              else if (strcmp(key, "modem800_apn") == 0) Serial.println(getModem800Apn());
     else if (strcmp(key, "modem_enable") == 0) Serial.println(getModemEnable() ? "true" : "false");
@@ -164,6 +165,11 @@ void executeCommand(char* cmd) {
                 int v = atoi(val);
                 if (v == 0 || (v >= 70 && v <= 95)) status = setChargeLimitPct(v);
                 else { Serial.println("Error: Value must be 0 or 70-95."); return; }
+            }
+            else if (strcmp(key, "climate_minutes") == 0) {
+                int v = atoi(val);
+                if (v == 5 || v == 10 || v == 15 || v == 20 || v == 30) status = setClimateMinutes(v);
+                else { Serial.println("Error: Value must be 5/10/15/20/30."); return; }
             }
             else if (strcmp(key, "modem800_apn") == 0) status = setModem800Apn(val);
             else if (strcmp(key, "modem_enable") == 0) {

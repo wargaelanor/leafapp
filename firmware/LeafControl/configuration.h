@@ -93,6 +93,11 @@ ConfigStatus setWifiRecoveryHint(bool value);
 int getChargeLimitPct();
 ConfigStatus setChargeLimitPct(int value);
 
+// Remote climate: last chosen duration in minutes, survives reboots so a call
+// or a button press always arms a bounded session instead of running forever.
+int getClimateMinutes();
+ConfigStatus setClimateMinutes(int value);
+
 // Сотовый модем (SIM800 / SIMCom A7670E); type: 0=SIM800, 1=A7670
 bool getModemEnable();
 ConfigStatus setModemEnable(bool value);

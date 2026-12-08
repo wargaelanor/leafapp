@@ -172,6 +172,10 @@ static ConfigInt        conf_charge_limit("charge_limit", 0);
 // 1 = минимум/максимум/среднее и номер слабейшей ячейки. Полный массив 96
 // значений не уходит наружу никогда: он остаётся в RAM для расчётов.
 static ConfigInt        conf_cell_report("cell_report", 0);
+// Last remote-climate duration (minutes) chosen by any client. Kept in NVS so
+// the phone-button and the call path can bound their session with the user's
+// own previous choice instead of running forever.
+static ConfigInt        conf_clim_minutes("clim_min", 15);
 
 void initConfiguration() {
     nvsReady = preferences.begin("config", false);
@@ -221,6 +225,7 @@ void initConfiguration() {
     conf_wifi_recap.load();
     conf_charge_limit.load();
     conf_cell_report.load();
+    conf_clim_minutes.load();
 }
 
 void factoryReset() {
@@ -409,6 +414,18 @@ int getCellReportMode() { return conf_cell_report.get(); }
 ConfigStatus setCellReportMode(int value) {
     if (value < 0 || value > 1) return ConfigStatus::ERROR_INVALID;
     return conf_cell_report.set(value);
+}
+
+int getClimateMinutes() { return conf_clim_minutes.get(); }
+ConfigStatus setClimateMinutes(int value) {
+    // Accept only the durations the UI offers; anything else keeps the default.
+    if (value != 5 && value != 10 && value != 15 && value != 20 && value != 30) {
+        return ConfigStatus::ERROR_INVALID;
+    }
+    // The PWA pushes its duration on every page open; rewriting the same value
+    // would wear out the NVS sector like charge_limit did before.
+    if (conf_clim_minutes.get() == value) return ConfigStatus::OK;
+    return conf_clim_minutes.set(value);
 }
 ConfigStatus setModemCallEnabled(bool value) { return conf_call_enable.set(value); }
 

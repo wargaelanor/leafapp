@@ -35,6 +35,7 @@ static volatile int8_t callCanRequest = 0;
 // Actual HVAC state decoded from EV-CAN 0x54B in LeafControl.ino.
 extern bool isHvacOn;
 extern void cancelHvacTimer();
+extern void armHvacTimer(uint16_t minutes);
 extern void setBoardEpoch(uint32_t epoch);
 
 static bool gpsHasFix = false;
@@ -363,6 +364,10 @@ void modemTick() {
     Serial.printf("### HVAC %s! (authorized call) ###\n", turnOn ? "ON" : "OFF");
     if (!startSequence(turnOn ? CanSequence::HVAC_ON : CanSequence::HVAC_OFF, millis(), "authorized_call")) {
       Serial.println("[call] climate command rejected: CAN sequence busy");
+    } else if (turnOn) {
+      // A call used to start an unbounded session: the blower ran until the
+      // next call switched it off. Arm the user's last chosen duration.
+      armHvacTimer(0);
     }
   }
 

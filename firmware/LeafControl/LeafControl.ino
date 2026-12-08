@@ -29,8 +29,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.224"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: realistic EV-CAN lock window (15f/1.5s), safe FAT fallback, READY trips"
+#define LEAF_FIRMWARE_VERSION "FR-2can.225"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: bounded remote climate (call/button/timer, READY release), EV-CAN lock fix"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -276,10 +276,32 @@ VentilationMode currentVentilationMode = VentilationMode::UNKNOWN;
 EvBatteryData evData;
 unsigned long hvacTimerEndsMs = 0;
 bool hvacTimerStopPending = false;
+// Absolute (epoch) deadline of a bounded remote-climate session. millis()
+// restarts after a reboot or a deep-sleep wake, so without an epoch deadline the
+// armed session would silently lose its auto-off there and run forever.
+uint32_t hvacDeadlineEpoch = 0;
+// millis() of the sustained READY edge from 0x60D (both buses feed it through
+// handleEvVehicleOn). 0 = the car is not READY. Used to release a remote
+// climate session once the driver actually took over.
+unsigned long hvacReadyOnSinceMs = 0;
 
 bool validHvacMinutes(uint16_t minutes) {
   return minutes == 0 || minutes == 5 || minutes == 10 || minutes == 15 ||
          minutes == 20 || minutes == 30;
+}
+
+// Remote climate must always be bounded: the OEM TCU heartbeat (0x56E) and the
+// BCM's latched "climate on" state both keep the blower running indefinitely if
+// the board never arms a deadline. A start request without a duration therefore
+// falls back to the last duration the user chose (settings page / app), and only
+// if that is unset too, to 15 minutes. minutes == 0 never means "forever".
+static const uint16_t kHvacDefaultMinutes = 15;
+
+uint16_t hvacMinutesOrDefault(uint16_t minutes) {
+  if (validHvacMinutes(minutes) && minutes > 0) return minutes;
+  uint16_t last = (uint16_t)getClimateMinutes();
+  if (validHvacMinutes(last) && last > 0) return last;
+  return kHvacDefaultMinutes;
 }
 
 uint16_t hvacTimerRemainingMinutes() {
@@ -291,13 +313,35 @@ uint16_t hvacTimerRemainingMinutes() {
 void cancelHvacTimer() {
   hvacTimerEndsMs = 0;
   hvacTimerStopPending = false;
+  hvacDeadlineEpoch = 0;
 }
 
 void armHvacTimer(uint16_t minutes) {
   cancelHvacTimer();
-  if (minutes > 0) {
-    hvacTimerEndsMs = millis() + (unsigned long)minutes * 60000UL;
+  uint16_t bounded = hvacMinutesOrDefault(minutes);
+  hvacTimerEndsMs = millis() + (unsigned long)bounded * 60000UL;
+  // The epoch deadline is the one that survives a reboot or a deep-sleep wake:
+  // millis() restarts there, so a millisecond-only deadline silently turns the
+  // bounded session into an unlimited one.
+  hvacDeadlineEpoch = boardEpoch() + (uint32_t)bounded * 60U;
+}
+
+// Called from the loop: keeps the millisecond deadline in sync with the epoch
+// deadline and reports whether the bounded session has run out.
+bool hvacDeadlineElapsed() {
+  if (hvacDeadlineEpoch == 0) return hvacTimerEndsMs != 0 &&
+                                  (long)(millis() - hvacTimerEndsMs) >= 0;
+  uint32_t now = (uint32_t)boardEpoch();
+  if (now < 1600000000UL) {
+    // No usable clock. After a reboot the millisecond deadline was lost with
+    // millis(), so prefer releasing the session: bounded is the safe side.
+    return hvacTimerEndsMs == 0 || (long)(millis() - hvacTimerEndsMs) >= 0;
   }
+  if ((long)(hvacDeadlineEpoch - now) <= 0) return true;
+  // Keep both clocks aligned while the epoch is live: NTP or a phone update can
+  // shift the wall clock, and a restored session must rebuild its local timer.
+  hvacTimerEndsMs = millis() + (unsigned long)(hvacDeadlineEpoch - now) * 1000UL;
+  return false;
 }
 
 // Deep sleep state (RTC memory survives deep sleep)
@@ -321,6 +365,7 @@ struct RtcState {
   uint8_t cachedFlags;        // bit0 charging, bit1 hvac, bit2 heat, bit3 cool, bit4 packValid
   uint8_t cachedVent;
   uint8_t cachedDoors;        // bit0 FL, bit1 FR, bit2 RL, bit3 RR, bit4 trunk, bit5 headlights
+  uint32_t climDeadlineEpoch; // bounded remote climate; survives reboot/deep sleep
 };
 RTC_DATA_ATTR RtcState rtcState = {0};
 bool wokeFromTimer = false;
@@ -405,7 +450,7 @@ void noteUserActivity() {
 
 // Restore cached state after deep sleep wake
 void restoreFromRtc() {
-  if (rtcState.magic != 0xA71EE503) return;
+  if (rtcState.magic != 0xA71EE504) return;
   currentSOC = rtcState.cachedSOC;
   cabinTemp = rtcState.cachedCabin;
   currentSetpoint = rtcState.cachedSetpoint;
@@ -428,6 +473,7 @@ void restoreFromRtc() {
   evData.packVoltageValid = false;
   evData.ambientTemp = rtcState.cachedAmbient;
   evData.vehicleOn = rtcState.cachedVehicleOn;
+  if (evData.vehicleOn == 1) hvacReadyOnSinceMs = millis();
   evData.odometerKm = rtcState.cachedOdometerKm;
   memcpy(evData.vin, rtcState.cachedVin, sizeof(evData.vin));
   evData.vin[17] = '\0';
@@ -437,12 +483,17 @@ void restoreFromRtc() {
   doorRR = rtcState.cachedDoors & 0x08;
   doorTrunk = rtcState.cachedDoors & 0x10;
   headlightsState = rtcState.cachedDoors & 0x20;
+  // A bounded remote-climate session must survive reboot/deep sleep: restore
+  // its epoch deadline so the auto-off still fires (otherwise the heartbeat
+  // restarted below would run without any limit).
+  hvacDeadlineEpoch = rtcState.climDeadlineEpoch;
 
   }
 
 // Save current state to RTC memory
 void saveToRtc() {
-  rtcState.magic = 0xA71EE503;
+  rtcState.magic = 0xA71EE504;
+  rtcState.climDeadlineEpoch = hvacDeadlineEpoch;
   rtcState.cachedSOC = currentSOC;
   rtcState.cachedCabin = cabinTemp;
   rtcState.cachedSetpoint = currentSetpoint;
@@ -2057,6 +2108,11 @@ void handleEvVehicleOn(bool on) {
   int8_t v = on ? 1 : 0;
   if (evData.vehicleOn == v) return;
   evData.vehicleOn = v;
+  // Track when the car has been continuously READY. A remote climate start can
+  // make the BCM pulse READY briefly; only a lasting READY means the driver
+  // took over and the remote session must be released (loop applies it).
+  if (on) hvacReadyOnSinceMs = millis();
+  else hvacReadyOnSinceMs = 0;
 }
 
 void logSequenceStart() {
@@ -2182,7 +2238,11 @@ void handleHvacOn() {
   Serial.print("Setpoint: ");
   Serial.println(setpoint);
   if (!startSeqOrBusy(CanSequence::HVAC_ON)) { sendBusyHttp(); return; }
+  // minutes == 0 used to mean "no limit": the blower then ran until someone
+  // switched it off. Arm a bounded session and remember the choice so the
+  // call-triggered climate uses the same duration.
   armHvacTimer(minutes);
+  if (minutes > 0) setClimateMinutes(minutes);
   setHVACTargetTemperature(setpoint);
   if (setpoint > 0.0f) {
   }
@@ -2562,13 +2622,18 @@ static void handleServerCommand(const char* name, const char* argsJson) {
     tripLogClearKind(scope);
     Serial.printf("[srv] history cleared by server: %s\n", scope);
   } else if (!strcmp(name, "clim_on")) {
-    int minutes = 20;
     const char* p = strstr(argsJson, "\"minutes\":");
-    if (p) minutes = atoi(p + 10);
-    if (minutes < 1 || minutes > 60) minutes = 20;
-    armHvacTimer((uint16_t)minutes);
-    startSequence(CanSequence::HVAC_ON, millis(), "server");
-    Serial.printf("[srv] РєР»РёРјР°С‚ ON РЅР° %d РјРёРЅ\n", minutes);
+    int minutes = p ? atoi(p + 10) : 0;
+    if (minutes < 1 || minutes > 60) minutes = hvacMinutesOrDefault(0);
+    // Start the CAN command first: arming a deadline for a rejected (busy)
+    // request would queue a pointless HVAC_OFF minutes later.
+    if (startSequence(CanSequence::HVAC_ON, millis(), "server")) {
+      armHvacTimer((uint16_t)minutes);
+      setClimateMinutes(minutes);
+      Serial.printf("[srv] климат ON на %d мин\n", minutes);
+    } else {
+      Serial.println("[srv] climate command rejected: CAN sequence busy");
+    }
   } else if (!strcmp(name, "clim_off")) {
     cancelHvacTimer();
     startSequence(CanSequence::HVAC_OFF, millis(), "server");
@@ -2936,8 +3001,26 @@ void loop() {
         // command that woke it, so do not wait for the 5 s activity sample.
         bmsRequestImmediateBurst();
     }
-    if (hvacTimerEndsMs != 0 && (long)(millis() - hvacTimerEndsMs) >= 0) {
+    // Driver present: a lasting READY means the car is being used, so the
+    // remote climate session must end (the OEM blower kept running through
+    // drives and after parking). A short READY pulse caused by the climate
+    // start itself waking the bus is deliberately ignored: 60 s of continuous
+    // READY is the line between "BCM woke up" and "someone is driving".
+    if (hvacReadyOnSinceMs != 0 &&
+        (hvacTimerEndsMs != 0 || hvacDeadlineEpoch != 0) &&
+        (long)(millis() - hvacReadyOnSinceMs) > 60000L) {
       hvacTimerEndsMs = 0;
+      hvacDeadlineEpoch = 0;
+      hvacTimerStopPending = true;
+      hvacReadyOnSinceMs = 0;   // release once; no repeat while the drive lasts
+      Serial.println("### HVAC: car READY (driver), releasing remote climate ###");
+    }
+    // One authoritative expiry check: the epoch deadline wins (it survives
+    // reboots and clock re-syncs); hvacDeadlineElapsed() rebuilds the local
+    // millisecond deadline when the epoch says the session is still running.
+    if ((hvacTimerEndsMs != 0 || hvacDeadlineEpoch != 0) && hvacDeadlineElapsed()) {
+      hvacTimerEndsMs = 0;
+      hvacDeadlineEpoch = 0;
       hvacTimerStopPending = true;
     }
     uint16_t remainingMinutes = hvacTimerRemainingMinutes();
@@ -2954,6 +3037,9 @@ void loop() {
     // Start/keep the heartbeat from the accepted remote request itself. Do
     // not wait for 0x54B to confirm HVAC ON: the BCM can still be in its
     // starting state, and without heartbeat it drops the request.
+    // hvacDeadlineElapsed() above has already rebuilt hvacTimerEndsMs from the
+    // restored epoch deadline, so after a reboot the bounded session keeps its
+    // heartbeat only until the original expiry moment.
     manageHvacSessionKeepalive(millis(), hvacTimerEndsMs != 0);
   }
   manageWiFi();
