@@ -29,8 +29,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.230"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: bounded remote climate, lite page fix, press ring paints above countdown"
+#define LEAF_FIRMWARE_VERSION "FR-2can.231"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: AP follows the STA channel (leaf.local mDNS), captive DNS off on LAN"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -66,6 +66,11 @@ static void loopWatchdogTask(void* arg) {
 
 DNSServer dnsServer;
 bool captivePortalActive = false;
+// Channel the softAP was actually started on. ESP32 has one radio, so the AP
+// must share the STA channel or the driver hops between them and group
+// (multicast) traffic is lost first - that broke leaf.local over mDNS while
+// unicast (server sync) kept working. 0 = AP not started yet.
+static uint8_t apChannelInUse = 0;
 unsigned long rebootPendingAt = 0;
 static uint8_t rebootPendingReason = 0;
 RTC_DATA_ATTR static uint8_t lastSoftwareRestart = 0;
@@ -169,8 +174,53 @@ static void startSoftAp() {
   } else {
     ok = WiFi.softAP(ssid, "", ch);
   }
+  if (ok) apChannelInUse = ch;
   Serial.printf("softAP(%s)=%s ch=%u ip=%s\n", ssid, ok ? "OK" : "FAIL",
                 (unsigned)ch, WiFi.softAPIP().toString().c_str());
+}
+
+// The AP is raised before the STA knows its channel, so it usually starts on
+// channel 1 while the house network runs on another one. With two different
+// channels the driver hops, and broadcast/multicast frames (mDNS answers for
+// leaf.local, captive-portal probes) are the first thing lost: the board still
+// synced over unicast while its name was dead. Re-raise the AP on the STA
+// channel once the association is known. Clients of the configuration AP are
+// only expected while the STA is down, so this cannot drop a live session.
+static void reconcileApChannel() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if ((WiFi.getMode() & WIFI_AP) == 0) return;
+  if (strlen(getApSSID()) == 0) return;
+  uint8_t want = (uint8_t)WiFi.channel();
+  if (want < 1 || want > 13) return;
+  if (apChannelInUse == want) return;
+  const char* pass = getApPassword();
+  bool ok = (strlen(pass) >= 8) ? WiFi.softAP(getApSSID(), pass, want)
+                                : WiFi.softAP(getApSSID(), "", want);
+  Serial.printf("WiFi: AP moved to the STA channel %u (was %u) %s\n",
+                (unsigned)want, (unsigned)apChannelInUse, ok ? "OK" : "FAILED");
+  if (ok) apChannelInUse = want;
+}
+
+// The wildcard DNS on port 53 is a captive-portal helper: it exists so that a
+// phone attached to the board's own AP reaches the settings page. Answering it
+// while the board is on the house network is pure damage - every client that
+// asks this board (or that it can reach on :53) gets leaf.local = 192.168.4.1,
+// an address that does not exist outside the AP. Keep it on only while the STA
+// link is down.
+static void syncCaptiveDns() {
+  bool apUp = (WiFi.getMode() & WIFI_AP) != 0;
+  bool staUp = (WiFi.status() == WL_CONNECTED);
+  bool want = apUp && !staUp;
+  if (want && !captivePortalActive) {
+    dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
+    dnsServer.start(53, "*", WiFi.softAPIP());
+    captivePortalActive = true;
+    Serial.printf("Captive portal DNS active at %s\n", WiFi.softAPIP().toString().c_str());
+  } else if (!want && captivePortalActive) {
+    dnsServer.stop();
+    captivePortalActive = false;
+    Serial.println("Captive portal DNS stopped (board is on the house network)");
+  }
 }
 
 // The host name comes from a free-text settings field, but mDNS needs a single
@@ -2471,11 +2521,7 @@ void manageWiFi() {
       WiFi.mode(WIFI_AP_STA);
       WiFi.setSleep(false);
       startSoftAp();
-      if (!captivePortalActive) {
-        dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
-        dnsServer.start(53, "*", WiFi.softAPIP());
-        captivePortalActive = true;
-      }
+      syncCaptiveDns();
       startMdnsServices();
     }
     if (currentTime - previousAttemptTime >= (apClientActive ? apClientRetryMs : interval)) {
@@ -2500,12 +2546,11 @@ void manageWiFi() {
         delay(300);
         WiFi.mode(strlen(getApSSID()) > 0 ? WIFI_AP_STA : WIFI_STA);
         WiFi.setSleep(false);
+        // The radio restart dropped the AP configuration, so startSoftAp()
+        // re-creates it; the channel is unknown again until the STA links up.
+        apChannelInUse = 0;
         startSoftAp();
-        if ((WiFi.getMode() & WIFI_AP) != 0) {
-          dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
-          dnsServer.start(53, "*", WiFi.softAPIP());
-          captivePortalActive = true;
-        }
+        syncCaptiveDns();
         staDownSinceMs = currentTime;
         wifiStaDownSinceMs = staDownSinceMs;
         retryStep = 0;
@@ -2543,6 +2588,11 @@ void manageWiFi() {
     // manageWiFi() retries instead of leaving the board unreachable by name.
     if (mdnsUp) stopMdnsServices();
     startMdnsServices();
+    // The AP is up on channel 1 from before the association. Put it on the
+    // house channel now, otherwise the single radio hops and mDNS multicast
+    // (leaf.local from a phone) never reaches the board.
+    reconcileApChannel();
+    syncCaptiveDns();
 
     Serial.print("You can find the UI in the browser at: http://");
     Serial.print(getHostName());
@@ -2715,16 +2765,23 @@ void setup() {
   if (staEnabled && apEnabled) {
       WiFi.mode(WIFI_AP_STA);
       WiFi.setSleep(false);
+      // Channel 1 used to be hard-coded here. The house network is usually
+      // elsewhere, and one radio cannot serve two channels: mDNS multicast
+      // (leaf.local) died while unicast kept working. ReconcileApChannel()
+      // moves the AP as soon as the STA channel is known.
+      uint8_t apCh = staChannelOr1();
       if (strlen(getApPassword()) > 0) {
-          bool apOk = WiFi.softAP(getApSSID(), getApPassword(), 1, false, 4);
-          Serial.printf("softAP(%s)=%s ip=%s mode=%d\n", getApSSID(),
-                        apOk ? "OK" : "FAIL", WiFi.softAPIP().toString().c_str(),
-                        (int)WiFi.getMode());
+          bool apOk = WiFi.softAP(getApSSID(), getApPassword(), apCh, false, 4);
+          if (apOk) apChannelInUse = apCh;
+          Serial.printf("softAP(%s)=%s ch=%u ip=%s mode=%d\n", getApSSID(),
+                        apOk ? "OK" : "FAIL", (unsigned)apCh,
+                        WiFi.softAPIP().toString().c_str(), (int)WiFi.getMode());
       } else {
-          bool apOk = WiFi.softAP(getApSSID(), "", 1, false, 4);
-          Serial.printf("softAP(%s)=%s ip=%s mode=%d\n", getApSSID(),
-                        apOk ? "OK" : "FAIL", WiFi.softAPIP().toString().c_str(),
-                        (int)WiFi.getMode());
+          bool apOk = WiFi.softAP(getApSSID(), "", apCh, false, 4);
+          if (apOk) apChannelInUse = apCh;
+          Serial.printf("softAP(%s)=%s ch=%u ip=%s mode=%d\n", getApSSID(),
+                        apOk ? "OK" : "FAIL", (unsigned)apCh,
+                        WiFi.softAPIP().toString().c_str(), (int)WiFi.getMode());
       }
       Serial.printf("AP status=%d SSID=%s IP=%s\n", (int)WiFi.softAPgetStationNum(),
                     getApSSID(), WiFi.softAPIP().toString().c_str());
@@ -2927,12 +2984,9 @@ for (size_t i = 0; i < WEBAPP_ASSET_COUNT; i++) {
         server.send(404, "text/plain", "Not found");
       });
       server.begin();
-      if ((WiFi.getMode() & WIFI_AP) != 0) {
-          dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
-          dnsServer.start(53, "*", WiFi.softAPIP());
-          captivePortalActive = true;
-          Serial.printf("Captive portal DNS active at %s\n", WiFi.softAPIP().toString().c_str());
-      }
+      // Only while the STA link is down: a wildcard responder on the house
+      // network hands out 192.168.4.1 for every name, leaf.local included.
+      syncCaptiveDns();
   }
   serverApiSetCommandHandler(handleServerCommand);
   serverApiBegin();
