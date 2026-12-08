@@ -67,10 +67,14 @@ static const EvCanTiming kTimings[] = {
 };
 static const uint8_t kTimingCount = sizeof(kTimings) / sizeof(kTimings[0]);
 
-static const uint32_t kScanWindowFastMs = 500;   // per candidate while looking
+static const uint32_t kScanWindowFastMs = 1500;  // per candidate while looking
 static const uint32_t kScanWindowSlowMs = 2000;  // after a few empty passes
 static const uint32_t kScanSlowAfterMs  = 120000UL;
-static const uint32_t kLockFrames       = 25;    // frames needed to accept a timing
+// Locking needs only a short burst of decodable frames. The ZE1 EV-CAN
+// broadcasts roughly 15-25 frames/s when awake: 25 frames inside a 500 ms
+// window demanded ~50 fps and never fired on the real bus, so the receiver
+// stayed "unlocked" mid-drive and the trip lost speed/odometer telemetry.
+static const uint32_t kLockFrames       = 15;    // frames needed to accept a timing
 static const uint32_t kAutoScanAfterMs  = 20000;
 static const uint32_t kRescanIntervalMs = 300000UL;
 // While nothing is locked the sweep must retry often: after a reboot the car

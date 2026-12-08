@@ -309,7 +309,10 @@ void canLoggerAutoTick(bool active) {
   }
 
   if (recording && autoSession) {
-    if (now - recordingStartedMs > AUTO_MAX_MS) finishAutoSession("time");
+    // `now` was sampled before the session could start in this very tick;
+    // an unsigned diff then underflows to ~4e9 and the fresh session is
+    // killed instantly ("time"), thrashing the FAT once per tick.
+    if ((long)(now - recordingStartedMs) > (long)AUTO_MAX_MS) finishAutoSession("time");
   }
 }
 

@@ -3509,6 +3509,37 @@ class Api(BaseHTTPRequestHandler):
                 rows = c.execute("SELECT * FROM commands ORDER BY id DESC LIMIT 100").fetchall()
             return self.json(200, {"commands": [dict(r) for r in rows]})
 
+        if path.startswith("/api/admin/sessions/") and method == "POST":
+            # Display-only correction of a stored session (e.g. a trip whose
+            # distance was under-counted while the board's CAN receiver was
+            # deaf). The row is never deleted; the correction is marked in
+            # meta so later audits can tell fact from reconstruction.
+            try:
+                sid = int(path.rsplit("/", 1)[-1])
+            except ValueError:
+                return self.err(400, "bad id")
+            body = self.body()
+            fields = {k: body[k] for k in
+                      ("started_at", "ended_at", "duration_s", "distance_km",
+                       "energy_kwh", "soc_start", "soc_end") if k in body}
+            if not fields:
+                return self.err(400, "nothing to correct")
+            actor = ((self.user() or {}).get("username")) or "?"
+            with db_lock, db() as c:
+                row = c.execute("SELECT * FROM dev_sessions WHERE id=?", (sid,)).fetchone()
+                if not row:
+                    return self.err(404, "session not found")
+                meta = json.loads(row["meta"] or "{}")
+                meta["corrected"] = {k: v for k, v in fields.items()}
+                meta["corrected_at"] = now()
+                sets = ", ".join(f"{k}=?" for k in fields)
+                params = list(fields.values())
+                params.extend([json.dumps(meta, ensure_ascii=False), sid])
+                c.execute(f"UPDATE dev_sessions SET {sets}, meta=? WHERE id=?", params)
+                log_event(c, row["device_id"], "session_corrected",
+                          {"id": sid, "fields": list(fields), "by": actor})
+            return self.json(200, {"ok": True, "id": sid})
+
         return self.err(404, "unknown admin api")
 
 

@@ -178,6 +178,41 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(results["history"][0], 200)
         self.assertEqual(results["history"][1][0]["k"], 1)
 
+    def test_admin_session_correction_updates_row(self):
+        t = app.now()
+        with app.db_lock, app.db() as c:
+            uid = c.execute("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
+            if not uid:
+                self.skipTest("no admin user in test db")
+            uid = uid[0]
+            c.execute("INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                      ("correct-cookie", uid, t, t + 600))
+            did = c.execute("INSERT INTO devices(serial,login,device_token,status,created_at) VALUES(?,?,?,?,?)",
+                            ("correct-board", "correct-board", "correct-token", "active", t)).lastrowid
+            sid = c.execute("INSERT INTO dev_sessions(device_id,kind,started_at,ended_at,duration_s,"
+                            "distance_km,energy_kwh,soc_start,soc_end,meta) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (did, "trip", t - 3000, t - 1000, 2000, 4.0, 1.0, 56, 49, "{}")).lastrowid
+        hdr = {"Cookie": "leaf_session=correct-cookie"}
+        status, res, _ = self.request("POST", "/api/admin/sessions/%d" % sid,
+                                      {"distance_km": 25.7, "energy_kwh": 8.4}, hdr)
+        self.assertEqual(status, 200)
+        self.assertTrue(res.get("ok"))
+        with app.db_lock, app.db() as c:
+            row = c.execute("SELECT distance_km,energy_kwh,meta FROM dev_sessions WHERE id=?", (sid,)).fetchone()
+            meta = json.loads(row["meta"])
+        self.assertAlmostEqual(row["distance_km"], 25.7)
+        self.assertAlmostEqual(row["energy_kwh"], 8.4)
+        self.assertEqual(meta["corrected"]["distance_km"], 25.7)
+        # a different owner must not be able to correct it
+        with app.db_lock, app.db() as c:
+            other = c.execute("INSERT INTO users(username,pass_hash,role,created_at) VALUES(?,?,?,?)",
+                              ("correct-other", "unused", "owner", t)).lastrowid
+            c.execute("INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                      ("correct-other-cookie", other, t, t + 600))
+        status, _, _ = self.request("POST", "/api/admin/sessions/%d" % sid, {"distance_km": 99},
+                                    {"Cookie": "leaf_session=correct-other-cookie"})
+        self.assertEqual(status, 403)
+
     def test_connectivity_logging(self):
         t = app.now()
         with app.db_lock, app.db() as c:
