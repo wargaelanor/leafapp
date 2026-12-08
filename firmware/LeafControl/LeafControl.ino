@@ -29,8 +29,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.227"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: bounded remote climate, lite page fix, equal button ring widths"
+#define LEAF_FIRMWARE_VERSION "FR-2can.228"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: bounded remote climate, lite page fix, climate ring matches press ring"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
