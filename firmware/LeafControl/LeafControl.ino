@@ -30,8 +30,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.232"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: Wi-Fi network list up to 30, settings applied without reboot"
+#define LEAF_FIRMWARE_VERSION "FR-2can.233"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: saved-network list, live apply; AP/mDNS rebound only on real change (leaf.local fix)"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -74,9 +74,10 @@ bool captivePortalActive = false;
 static uint8_t apChannelInUse = 0;
 unsigned long rebootPendingAt = 0;
 static uint8_t rebootPendingReason = 0;
-// Applies saved network settings while the board runs: the AP is re-created,
-// mDNS/NBNS are re-bound to the new name and the STA re-associates only when
-// the profile it is on actually changed. A reboot used to be the only way,
+// Applies saved network settings while the board runs: the AP is re-created
+// only when its name/password/channel actually changed, mDNS/NBNS are re-bound
+// only when the board name changed, and the STA re-associates only when the
+// profile it is on actually changed. A reboot used to be the only way,
 // which cost 30+ s of unreachable board and made "leave the settings page"
 // look like a crash.
 void applyNetworkSettingsNow();
@@ -122,6 +123,11 @@ static uint8_t wifiRadioRestarts = 0;
 // mDNS/NBNS state. They are also useful on the board's own access point, where
 // there is no STA link at all, so they are started once the radio is up.
 static bool mdnsUp = false;
+// Name the responder is currently bound to. Re-binding needs mdns_free() +
+// mdns_init(), which the code below notes is fragile: a failed one left the
+// board without a name until the next reboot. So a settings save must only
+// re-bind when the name actually changed, not on every save.
+static char mdnsNameLive[64] = {0};
 // Last mDNS start attempt (used for the retry backoff in manageWiFi).
 static unsigned long mdnsRetryMs = 0;
 // Milliseconds since the STA link went down (0 while connected). Reported as
@@ -156,15 +162,47 @@ static void saveWifiStats() {
 // У ESP32 одно радио: точка доступа обязана жить на канале STA. Если каналы
 // разные, драйвер прыгает между ними — клиенты AP и mDNS-мультикаст
 // (leaf.local с телефона) страдают первыми.
+//
+// The SSID/password currently on the air, sized like the NVS fields that hold
+// them (ConfigString<64>). Together with apChannelInUse these let startSoftAp()
+// recognise an unchanged AP and leave it running instead of restarting it.
+static char apSsidLive[65] = {0};
+static char apPassLive[65] = {0};
+
 static uint8_t staChannelOr1() {
   int ch = (WiFi.status() == WL_CONNECTED) ? WiFi.channel() : 0;
   if (ch < 1 || ch > 13) ch = 1;
   return (uint8_t)ch;
 }
 
-// (Re)create the configuration AP. Used by setup and by the Wi-Fi recovery
-// path, which restarts the whole radio and therefore loses the AP config.
-static void startSoftAp() {
+// The channel the AP should use. While the STA is associated this is the house
+// channel, because one radio cannot serve two. While it is not, the AP simply
+// stays where it already is: falling back to channel 1 unconditionally retuned
+// a working AP on every save made during a brief outage, and that channel hop
+// is exactly what drops the mDNS multicast frames carrying leaf.local.
+static uint8_t desiredApChannel() {
+  if (WiFi.status() == WL_CONNECTED) {
+    int ch = WiFi.channel();
+    if (ch >= 1 && ch <= 13) return (uint8_t)ch;
+  }
+  if (apChannelInUse >= 1 && apChannelInUse <= 13) return apChannelInUse;
+  return 1;
+}
+
+// Remembers what is actually on the air so an unchanged AP is left alone.
+// Re-issuing softAP() with the same arguments still restarts the beacon: every
+// client is dropped and the single radio is re-tuned. Since applyNetworkSettingsNow()
+// runs after every saved-network edit, that used to knock leaf.local out for
+// phones on each tap of "save".
+static void noteApLive(const char* ssid, const char* pass, uint8_t ch) {
+  strncpy(apSsidLive, ssid, sizeof(apSsidLive) - 1);
+  apSsidLive[sizeof(apSsidLive) - 1] = '\0';
+  strncpy(apPassLive, pass ? pass : "", sizeof(apPassLive) - 1);
+  apPassLive[sizeof(apPassLive) - 1] = '\0';
+  apChannelInUse = ch;
+}
+
+static void startSoftAp(bool force = false) {
   const char* ssid = getApSSID();
   const char* pass = getApPassword();
   if (strlen(ssid) == 0) {
@@ -173,15 +211,21 @@ static void startSoftAp() {
     ssid = "LeafControl-Setup";
     pass = "";
   }
-  bool ok;
-  WiFi.setTxPower(WIFI_POWER_11dBm);
-  uint8_t ch = staChannelOr1();
-  if (strlen(pass) >= 8) {
-    ok = WiFi.softAP(ssid, pass, ch);
-  } else {
-    ok = WiFi.softAP(ssid, "", ch);
+  uint8_t ch = desiredApChannel();
+  if (!force && (WiFi.getMode() & WIFI_AP) != 0 && apChannelInUse == ch &&
+      !strcmp(apSsidLive, ssid) && !strcmp(apPassLive, pass)) {
+    Serial.printf("softAP(%s) unchanged, left running on ch=%u\n", ssid,
+                  (unsigned)ch);
+    return;
   }
-  if (ok) apChannelInUse = ch;
+  WiFi.setTxPower(WIFI_POWER_11dBm);
+  bool ok = (strlen(pass) >= 8) ? WiFi.softAP(ssid, pass, ch)
+                                : WiFi.softAP(ssid, "", ch);
+  if (ok) {
+    noteApLive(ssid, pass, ch);
+  } else {
+    apChannelInUse = 0;
+  }
   Serial.printf("softAP(%s)=%s ch=%u ip=%s\n", ssid, ok ? "OK" : "FAIL",
                 (unsigned)ch, WiFi.softAPIP().toString().c_str());
 }
@@ -205,7 +249,7 @@ static void reconcileApChannel() {
                                 : WiFi.softAP(getApSSID(), "", want);
   Serial.printf("WiFi: AP moved to the STA channel %u (was %u) %s\n",
                 (unsigned)want, (unsigned)apChannelInUse, ok ? "OK" : "FAILED");
-  if (ok) apChannelInUse = want;
+  if (ok) noteApLive(getApSSID(), pass, want);
 }
 
 // The wildcard DNS on port 53 is a captive-portal helper: it exists so that a
@@ -279,6 +323,8 @@ static void startMdnsServices() {
   MDNS.addService("http", "tcp", 80);
   MDNS.addServiceTxt("http", "tcp", "path", "/");
   mdnsUp = true;
+  strncpy(mdnsNameLive, host, sizeof(mdnsNameLive) - 1);
+  mdnsNameLive[sizeof(mdnsNameLive) - 1] = '\0';
   Serial.printf("mDNS service started: %s.local (%s)\n", host,
                 WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str()
                                               : WiFi.softAPIP().toString().c_str());
@@ -294,6 +340,7 @@ static void stopMdnsServices() {
   MDNS.end();
   NBNS.end();
   mdnsUp = false;
+  mdnsNameLive[0] = '\0';   // nothing is announced any more
 }
 
 
@@ -939,6 +986,7 @@ void handleApiStatus() {
     "\"wifi_status\":%d,\"wifi_rssi\":%d,\"wifi_profile\":%u,\"wifi_disconnect\":%d,"
     "\"wifi_down_s\":%lu,"
     "\"wifi_drops\":%lu,\"wifi_drop_reason\":%d,\"wifi_ch\":%d,"
+    "\"ap_ch\":%u,\"wifi_mode\":%d,"
     "\"ap_clients\":%u,"
     "\"trips\":%u,\"charges\":%u,\"driving\":%d,"
     "\"sim_day_mb\":%.2f,\"sim_week_mb\":%.2f,\"sim_month_mb\":%.2f,"
@@ -988,6 +1036,7 @@ void handleApiStatus() {
     (unsigned int)(currentWifiProfile + 1), lastWifiDisconnectReason,
     (unsigned long)(wifiStaDownSinceMs ? (millis() - wifiStaDownSinceMs) / 1000UL : 0UL),
     (unsigned long)wifiDropCount, wifiDropReason, (int)staChannelOr1(),
+    (unsigned)apChannelInUse, (int)WiFi.getMode(),
     (unsigned)WiFi.softAPgetStationNum(),
     (unsigned)tripLogTripsCount(), (unsigned)tripLogChargesCount(),
     (evData.vehicleOn == 1 || tripLogIsDriving() || fabsf(evData.packPower) > 1.0f) ? 1 : 0,
@@ -2615,9 +2664,14 @@ void applyNetworkSettingsNow() {
     Serial.println("WiFi: access point disabled");
   }
 
-  // 2. Board name: the responders hold on to the old name until re-bound.
-  if (mdnsUp) {
-    stopMdnsServices();
+  // 2. Board name: only re-bind the responders when the name actually changed.
+  // MDNS.end()+begin() is the fragile rebind that used to leave the board
+  // without a name until the next reboot, and every saved-network edit used to
+  // go through it - that is how leaf.local died again after the .231 fix.
+  char wantHost[64];
+  mdnsSafeHost(wantHost, sizeof(wantHost));
+  if (strcmp(wantHost, mdnsNameLive) != 0) {
+    if (mdnsUp) stopMdnsServices();
     startMdnsServices();
   }
 
@@ -2971,19 +3025,19 @@ void setup() {
       // (leaf.local) died while unicast kept working. ReconcileApChannel()
       // moves the AP as soon as the STA channel is known.
       uint8_t apCh = staChannelOr1();
+      bool apOk;
       if (strlen(getApPassword()) > 0) {
-          bool apOk = WiFi.softAP(getApSSID(), getApPassword(), apCh, false, 4);
-          if (apOk) apChannelInUse = apCh;
-          Serial.printf("softAP(%s)=%s ch=%u ip=%s mode=%d\n", getApSSID(),
-                        apOk ? "OK" : "FAIL", (unsigned)apCh,
-                        WiFi.softAPIP().toString().c_str(), (int)WiFi.getMode());
+          apOk = WiFi.softAP(getApSSID(), getApPassword(), apCh, false, 4);
       } else {
-          bool apOk = WiFi.softAP(getApSSID(), "", apCh, false, 4);
-          if (apOk) apChannelInUse = apCh;
-          Serial.printf("softAP(%s)=%s ch=%u ip=%s mode=%d\n", getApSSID(),
-                        apOk ? "OK" : "FAIL", (unsigned)apCh,
-                        WiFi.softAPIP().toString().c_str(), (int)WiFi.getMode());
+          apOk = WiFi.softAP(getApSSID(), "", apCh, false, 4);
       }
+      // Recorded as live so the first settings save does not tear down an AP
+      // that boot has just created with the same parameters.
+      if (apOk) noteApLive(getApSSID(), getApPassword(), apCh);
+      else apChannelInUse = 0;
+      Serial.printf("softAP(%s)=%s ch=%u ip=%s mode=%d\n", getApSSID(),
+                    apOk ? "OK" : "FAIL", (unsigned)apCh,
+                    WiFi.softAPIP().toString().c_str(), (int)WiFi.getMode());
       Serial.printf("AP status=%d SSID=%s IP=%s\n", (int)WiFi.softAPgetStationNum(),
                     getApSSID(), WiFi.softAPIP().toString().c_str());
       WiFi.setAutoReconnect(true);
