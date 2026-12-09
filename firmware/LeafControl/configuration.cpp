@@ -27,6 +27,14 @@ public:
         if (strlen(val) >= value.capacity()) {
             return ConfigStatus::ERROR_LENGTH;
         }
+        // Writing an unchanged value is not free: NVS appends a new item to the
+        // page every time and only reclaims the space on garbage collection, so
+        // a settings page that saves on every keystroke can fill the partition
+        // and then report a write failure. The RAM copy is authoritative here
+        // (load() reads it once at boot), so skipping the write is safe.
+        if (strcmp(value.c_str(), val) == 0) {
+            return ConfigStatus::OK;
+        }
         value.copyFrom(val);
         if (nvsReady) {
             if (preferences.putString(key, value.c_str()) == 0) {

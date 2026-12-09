@@ -85,6 +85,25 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
     ".btn-save:active{background:#005f8c}\n"
     ".btn-back{background:#fff;color:#0077ac;box-shadow:0 1px 3px rgba(0,0,0,.06);text-decoration:none;text-align:center}\n"
     ".wifi-list{display:flex;flex-direction:column;gap:6px;margin-top:10px}\n"
+    ".net-list{display:flex;flex-direction:column;gap:6px;margin:10px 0 4px}\n"
+    ".net-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #e5e7eb;border-radius:8px;background:#fff}\n"
+    ".net-row.active{border-color:#0077ac;background:#eef7fc}\n"
+    ".net-main{flex:1;min-width:0}\n"
+    ".net-name{font-size:14px;font-weight:600;overflow-wrap:anywhere}\n"
+    ".net-meta{font-size:12px;color:#707070;margin-top:2px;overflow-wrap:anywhere}\n"
+    ".net-tag{font-size:11px;color:#1a7f37;font-weight:600}\n"
+    ".net-act{flex:0 0 auto;border:1px solid #e5e7eb;background:#fff;color:#0077ac;border-radius:6px;padding:8px 10px;font-size:12px;font-family:inherit;cursor:pointer}\n"
+    ".net-del{flex:0 0 auto;border:1px solid #e5e7eb;background:#fff;color:#d93025;border-radius:6px;padding:8px 10px;font-size:12px;font-family:inherit;cursor:pointer}\n"
+    ".net-form{margin-top:12px;padding:12px;border:1px solid #e5e7eb;border-radius:8px;background:#fafbfc}\n"
+    ".net-ssid-row{display:flex;gap:8px;align-items:stretch}\n"
+    ".net-ssid-row input{flex:1;min-width:0}\n"
+    ".net-ssid-row button{flex:0 0 auto;width:auto;padding:0 12px;font-size:13px;border:1px solid #0077ac;background:#fff;color:#0077ac;border-radius:6px;font-family:inherit;cursor:pointer}\n"
+    ".btn-add{background:#fff;color:#0077ac;border:1px dashed #9ecbe4}\n"
+    ".dark .net-row{background:#161a1f;border-color:#3a424d}\n"
+    ".dark .net-row.active{border-color:#4da3ff;background:#122334}\n"
+    ".dark .net-form{background:#1c2128;border-color:#3a424d}\n"
+    ".dark .net-ssid-row button,.dark .btn-add,.dark .net-act{background:#161a1f;border-color:#4da3ff;color:#4da3ff}\n"
+    ".dark .net-del{background:#161a1f;border-color:#3a424d;color:#ff6b60}\n"
     ".wifi-list button{text-align:left;padding:10px 12px;border:1px solid #e5e7eb;border-radius:6px;background:#fff;font-family:inherit;font-size:13px;color:#333;cursor:pointer}\n"
     ".wifi-list button:active{background:#eef7fc}\n"
     ".dark .wifi-list button{background:#161a1f;border-color:#3a424d;color:#e6edf3}\n"
@@ -165,46 +184,52 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
     "Wi-Fi при этом остаётся включённым: страница платы и интернет через вашу сеть работают как обычно.</div>\n"
     "<div class='hint'>Разрешённые номера задаются в разделе «Модем и звонки». Без номера в списке звонок будет отклонён.</div>\n"
     "</div>\n"
-    "<button type='submit' class='btn btn-save'>Сохранить и перезагрузить</button>\n"
+    "<button type='submit' class='btn btn-save'>Сохранить</button>\n"
     "</div></details>\n"
     "<details class='section' data-section='wifi'><summary>Wi-Fi</summary><div class='section-body'>\n"
-    "<label for='wifi_ssid'>Сеть 1 (SSID) — существующий профиль</label>\n"
-    "<input type='text' id='wifi_ssid' name='wifi_ssid' value='"
-  ));
-  sendNonEmpty(server, htmlEscapeAttr(getWifiSSID()));
-  server.sendContent(F(
-    "' placeholder='Название вашей Wi-Fi сети' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='off'>\n"
-    "<label for='wifi_password'>Пароль сети 1 (пусто — не менять)</label>\n"
-    "<input type='password' id='wifi_password' name='wifi_password' value='' placeholder='••••••••' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='new-password' lang='en'>\n"
-    "<label for='wifi_ssid2'>Сеть 2 (SSID)</label>\n"
-    "<input type='text' id='wifi_ssid2' name='wifi_ssid2' value='"
-  ));
-  sendNonEmpty(server, htmlEscapeAttr(getWifiSSID2()));
-  server.sendContent(F(
-    "' placeholder='Вторая сеть' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='off'>\n"
-    "<label for='wifi_password2'>Пароль сети 2 (пусто — не менять)</label>\n"
-    "<input type='password' id='wifi_password2' name='wifi_password2' value='' placeholder='••••••••' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='new-password' lang='en'>\n"
-    "<label for='wifi_ssid3'>Сеть 3 (SSID)</label>\n"
-    "<input type='text' id='wifi_ssid3' name='wifi_ssid3' value='"
-  ));
-  sendNonEmpty(server, htmlEscapeAttr(getWifiSSID3()));
-  server.sendContent(F(
-    "' placeholder='Третья сеть' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='off'>\n"
-    "<label for='wifi_password3'>Пароль сети 3 (пусто — не менять)</label>\n"
-    "<input type='password' id='wifi_password3' name='wifi_password3' value='' placeholder='••••••••' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='new-password' lang='en'>\n"
-    "<button type='button' class='btn btn-back' onclick='scanWifi()'>Найти сети Wi-Fi</button>\n"
-    "<div class='wifi-list' id='wifi_scan_list'></div>\n"
-    "<label class='chk'><input type='checkbox' id='show_wifi_pw' onclick='showWifiPasswords(this)'> Показать пароли Wi-Fi</label>\n"
-    "<label for='ap_ssid'>Точка доступа (SSID) — пусто = точка доступа выключена</label>\n"
+    "<div class='remote-panel-title'>Своя точка доступа платы</div>\n"
+    "<label for='ap_ssid'>Название сети (пусто — точка доступа выключена)</label>\n"
     "<input type='text' id='ap_ssid' name='ap_ssid' value='"
   ));
   sendNonEmpty(server, htmlEscapeAttr(getApSSID()));
   server.sendContent(F(
     "' placeholder='LeafControl-AP' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='off'>\n"
-    "<label for='ap_password'>Пароль точки доступа (мин. 8 симв., пусто — не менять)</label>\n"
+    "<label for='ap_password'>Пароль (мин. 8 символов, пусто — не менять)</label>\n"
     "<input type='password' id='ap_password' name='ap_password' value='' placeholder='••••••••' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='new-password' lang='en'>\n"
-    "<div class='hint'>Плата выбирает доступную сохранённую сеть с лучшим сигналом и переключается на другой профиль при потере связи. Пароли не отображаются и не стираются при пустом поле.</div>\n"
-    "<button type='submit' class='btn btn-save'>Сохранить и перезагрузить</button>\n"
+    "<div class='hint'>Плата раздаёт эту сеть, когда не может подключиться к вашей: так всегда есть зайти в настройки с телефона. Когда домашний Wi-Fi работает, точка доступа живёт на том же канале, что и роутер.</div>\n"
+    "<div class='remote-panel-title'>Имя платы в сети</div>\n"
+    "<label for='host_name'>По этому имени телефон находит плату</label>\n"
+    "<input type='text' id='host_name' name='host_name' value='"
+  ));
+  sendNonEmpty(server, htmlEscapeAttr(getHostName()));
+  server.sendContent(F(
+    "' placeholder='leaf' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='off'>\n"
+    "<div class='hint'>Адрес: <b>http://"
+  ));
+  sendNonEmpty(server, htmlEscapeAttr(getHostName()));
+  server.sendContent(F(
+    ".local</b>. Латиница, цифры и дефис; после смены имя обновляется само, без перезагрузки.</div>\n"
+    "<button type='submit' class='btn btn-save'>Сохранить</button>\n"
+    "<div class='remote-panel-title'>Сети, к которым подключаться</div>\n"
+    "<div class='hint'>Плата перебирает их по порядку и держится за текущую, пока она доступна. Пароли не показываются, пустое поле пароля означает «не менять».</div>\n"
+    "<div id='wifi_nets' class='net-list'></div>\n"
+    "<div id='wifi_nets_note' class='hint'></div>\n"
+    "<button type='button' class='btn btn-add' id='net-add-btn'>Добавить сеть</button>\n"
+    "<div id='net-form' class='net-form' hidden>\n"
+    "<label for='net_name'>Название для списка</label>\n"
+    "<input type='text' id='net_name' placeholder='Дом' autocapitalize='off' autocomplete='off'>\n"
+    "<label for='net_ssid'>Название сети Wi-Fi (SSID)</label>\n"
+    "<div class='net-ssid-row'>\n"
+    "<input type='text' id='net_ssid' placeholder='Например spec_tech' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='off'>\n"
+    "<button type='button' id='net-scan-btn'>Найти сети</button>\n"
+    "</div>\n"
+    "<div id='net_scan_list' class='wifi-list' hidden></div>\n"
+    "<label for='net_pass'>Пароль сети</label>\n"
+    "<input type='password' id='net_pass' placeholder='' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='new-password' lang='en'>\n"
+    "<button type='button' class='btn btn-save' id='net-save-btn'>Сохранить сеть</button>\n"
+    "<button type='button' class='btn btn-back' id='net-cancel-btn'>Отмена</button>\n"
+    "<div id='net_form_note' class='hint'></div>\n"
+    "</div>\n"
     "</div></details>\n"
     "<details class='section' data-section='security'><summary>Безопасность</summary><div class='section-body'>\n"
     "<label class='chk' style='margin-top:0'><input type='checkbox' name='locking_enabled' value='1'"
@@ -213,7 +238,7 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
   server.sendContent(F(
     "> Разрешить удалённую блокировку/разблокировку</label>\n"
     "<div class='hint'>Команды lock/unlock работают только при включённом пункте. Не включайте, если в салоне могут оставаться дети или животные: плата сможет закрыть двери дистанционно.</div>\n"
-    "<button type='submit' class='btn btn-save'>Сохранить и перезагрузить</button>\n"
+    "<button type='submit' class='btn btn-save'>Сохранить</button>\n"
     "</div></details>\n"
     "<details class='section' data-section='modem'><summary>Мобильный модем</summary><div class='section-body'>\n"
     "<label class='chk' style='margin-top:0'><input type='checkbox' id='modem_sim800' name='modem_sim800' value='1'"
@@ -307,7 +332,7 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
     server.sendContent(F("</div>\n"));
   }
   server.sendContent(F(
-    "<button type='submit' class='btn btn-save'>Сохранить и перезагрузить</button>\n"
+    "<button type='submit' class='btn btn-save'>Сохранить</button>\n"
     "</div></details>\n"
     "<details class='section' data-section='power'><summary>Экономия энергии</summary><div class='section-body'>\n"
     "<label class='chk' style='margin-top:0'><input type='checkbox' name='sleep_enable' value='1'"
@@ -373,7 +398,7 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
   server.sendContent(String((unsigned)tripLogNightTo()));
   server.sendContent(F(
     "'></div></div>\n"
-    "<button type='submit' class='btn btn-save'>Сохранить и перезагрузить</button>\n"
+    "<button type='submit' class='btn btn-save'>Сохранить</button>\n"
     "</div></details></div></form>\n"
     "<div class='settings-list' style='margin:18px 16px 0'>\n"
     "<details class='section' data-section='maint'><summary>Обслуживание<span>перезагрузка платы</span></summary>\n"
@@ -383,7 +408,7 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
     "<div id='reboot-note' style='font-size:12px;color:#8e8e93;min-height:16px;margin-top:8px'></div>\n"
     "</div></details></div>\n"
     "<div style='padding:0 16px'><a href='/' class='btn btn-back'>Назад</a></div>\n"
-    "<script>function showRemote(){var r=document.querySelector('input[name=remote_mode]:checked'),v=r?r.value:'0';document.querySelectorAll('[data-remote-panel]').forEach(function(p){p.hidden=(p.dataset.remotePanel!==v&&p.dataset.remotePanel!=='all')})}document.querySelectorAll('input[name=remote_mode]').forEach(function(r){r.addEventListener('change',showRemote)});showRemote();document.querySelectorAll('.section').forEach(function(s){s.addEventListener('toggle',function(){if(!s.open)return;document.querySelectorAll('.section[open]').forEach(function(o){if(o!==s)o.open=false});history.replaceState(null,'','#'+s.dataset.section)})});var h=location.hash.slice(1),d=h&&document.querySelector('[data-section=\"'+h+'\"]');if(d)d.open=true;function showWifiPasswords(cb){document.querySelectorAll('input[type=password][id^=wifi_password]').forEach(function(i){i.type=cb.checked?'text':'password'})}(function(){var b=document.getElementById('reboot-btn');if(!b)return;var t=null,n=document.getElementById('reboot-note');function stop(){if(t){clearTimeout(t);t=null;b.textContent='Удерживайте 3 секунды'}}function start(e){e.preventDefault();b.textContent='Держите…';t=setTimeout(function(){t=null;b.textContent='Перезагружаем…';n.textContent='плата перезагрузится через несколько секунд';fetch('/reboot',{method:'POST',headers:{'X-Requested-With':'leaf'}}).catch(function(){})},3000)}b.addEventListener('pointerdown',start);['pointerup','pointerleave','pointercancel'].forEach(function(ev){b.addEventListener(ev,stop)})})();function scanWifi(){var box=document.getElementById('wifi_scan_list');if(!box)return;box.textContent='Сканируем…';fetch('/api/wifi_scan',{cache:'no-store'}).then(function(r){return r.json()}).then(function(list){if(!Array.isArray(list)||!list.length){box.textContent='Сети не найдены';return;}box.innerHTML='';list.forEach(function(n){var b=document.createElement('button');b.type='button';b.textContent=(n.ssid||'(без имени)')+' · '+n.rssi+' dBm'+(n.enc?' · 🔒':'');b.onclick=function(){var i=document.getElementById('wifi_ssid');if(i){i.value=n.ssid||'';i.focus();}var p=document.getElementById('wifi_password');if(p)p.focus();box.textContent='Выбрано: '+(n.ssid||'');};box.appendChild(b);});}).catch(function(){box.textContent='Ошибка сканирования';});}</script>\n"
+    "<script>function showRemote(){var r=document.querySelector('input[name=remote_mode]:checked'),v=r?r.value:'0';document.querySelectorAll('[data-remote-panel]').forEach(function(p){p.hidden=(p.dataset.remotePanel!==v&&p.dataset.remotePanel!=='all')})}document.querySelectorAll('input[name=remote_mode]').forEach(function(r){r.addEventListener('change',showRemote)});showRemote();document.querySelectorAll('.section').forEach(function(s){s.addEventListener('toggle',function(){if(!s.open)return;document.querySelectorAll('.section[open]').forEach(function(o){if(o!==s)o.open=false});history.replaceState(null,'','#'+s.dataset.section)})});var h=location.hash.slice(1),d=h&&document.querySelector('[data-section=\"'+h+'\"]');if(d)d.open=true;(function(){var b=document.getElementById('reboot-btn');if(!b)return;var t=null,n=document.getElementById('reboot-note');function stop(){if(t){clearTimeout(t);t=null;b.textContent='Удерживайте 3 секунды'}}function start(e){e.preventDefault();b.textContent='Держите…';t=setTimeout(function(){t=null;b.textContent='Перезагружаем…';n.textContent='плата перезагрузится через несколько секунд';fetch('/reboot',{method:'POST',headers:{'X-Requested-With':'leaf'}}).catch(function(){})},3000)}b.addEventListener('pointerdown',start);['pointerup','pointerleave','pointercancel'].forEach(function(ev){b.addEventListener(ev,stop)})})();function netNote(t){var n=document.getElementById('wifi_nets_note');if(n)n.textContent=t||''}function formNote(t){var n=document.getElementById('net_form_note');if(n)n.textContent=t||''}function postJson(url,body,done){fetch(url,{method:'POST',cache:'no-store',headers:{'X-Requested-With':'leaf','Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){if(r.status===403)return done('Сохранять можно только с адреса платы');if(r.status===409)return done('Такая сеть уже в списке');if(r.status===400)return done('Плата отклонила: список полон или данные слишком длинные');if(r.status===500)return done('Память платы заполнена — сеть не сохранена');if(!r.ok)return done('Ошибка '+r.status);return r.json().then(function(x){done(x&&x.error?x.error:null)})}).catch(function(){done('Плата не ответила')})}function openNetForm(idx,data){var f=document.getElementById('net-form');if(!f)return;document.getElementById('net_name').value=data?(data.name||''):'';document.getElementById('net_ssid').value=data?(data.ssid||''):'';document.getElementById('net_pass').value='';document.getElementById('net_pass').placeholder=(data&&data.pass_set)?'пароль сохранён — пусто не менять':'пароль (для открытой сети не нужен)';f.dataset.edit=(idx==null)?'':String(idx);var sb=document.getElementById('net-save-btn');if(sb)sb.textContent=(idx==null)?'Сохранить сеть':'Сохранить изменения';var sl=document.getElementById('net_scan_list');if(sl){sl.hidden=true;sl.textContent=''}formNote('');f.hidden=false;document.getElementById('net_name').focus()}function closeNetForm(){var f=document.getElementById('net-form');if(f)f.hidden=true}function loadNets(){var box=document.getElementById('wifi_nets');if(!box)return;fetch('/api/wifi_nets',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){box.textContent='';var nets=j.nets||[];if(!nets.length){var e=document.createElement('div');e.className='hint';e.textContent='Список пуст — добавьте сеть кнопкой ниже.';box.appendChild(e)}nets.forEach(function(n){var row=document.createElement('div');row.className='net-row'+(n.active?' active':'');var main=document.createElement('div');main.className='net-main';var nm=document.createElement('div');nm.className='net-name';nm.textContent=n.name||n.ssid||'(без имени)';var mt=document.createElement('div');mt.className='net-meta';mt.textContent='Wi-Fi: '+(n.ssid||'—')+(n.pass_set?'':' · без пароля');main.appendChild(nm);main.appendChild(mt);if(n.active){var tg=document.createElement('div');tg.className='net-tag';tg.textContent='подключена · '+(j.ip||'нет IP');main.appendChild(tg)}var ed=document.createElement('button');ed.type='button';ed.className='net-act';ed.textContent='Изменить';ed.onclick=function(){openNetForm(n.i,n)};var del=document.createElement('button');del.type='button';del.className='net-del';del.textContent='Удалить';del.onclick=function(){if(!confirm('Удалить сеть '+(n.ssid||'')+'?'))return;netNote('');postJson('/api/wifi_nets/remove',{i:n.i},function(err){if(err)netNote(err);loadNets()})};row.appendChild(main);row.appendChild(ed);row.appendChild(del);box.appendChild(row)});var note=(j.count||0)+' из '+(j.max||30)+' сетей';if(j.current)note+=' · сейчас подключена: '+j.current;netNote(note)}).catch(function(){netNote('Не удалось загрузить список сетей')})}function scanNets(){var box=document.getElementById('net_scan_list');if(!box)return;box.hidden=false;box.textContent='Ищем сети…';fetch('/api/wifi_scan',{cache:'no-store'}).then(function(r){return r.json()}).then(function(list){box.textContent='';if(!Array.isArray(list)||!list.length){box.textContent='Сети не найдены';return}list.forEach(function(n){var b=document.createElement('button');b.type='button';b.textContent=(n.ssid||'(без имени)')+' · '+n.rssi+' dBm'+(n.enc?' · 🔒':'');b.onclick=function(){document.getElementById('net_ssid').value=n.ssid||'';box.hidden=true;document.getElementById('net_pass').focus()};box.appendChild(b)})}).catch(function(){box.textContent='Ошибка сканирования'})}function saveNet(){var btn=document.getElementById('net-save-btn');if(!btn)return;var f=document.getElementById('net-form');var editing=(f&&f.dataset.edit!=='')?+f.dataset.edit:null;var ssid=(document.getElementById('net_ssid').value||'').trim();if(!ssid){formNote('Введите название сети или нажмите «Найти сети»');return}btn.disabled=true;formNote('Сохраняем…');var body={name:(document.getElementById('net_name').value||'').trim(),ssid:ssid,pass:document.getElementById('net_pass').value};if(editing!=null)body.i=editing;postJson(editing==null?'/api/wifi_nets/add':'/api/wifi_nets/update',body,function(err){btn.disabled=false;if(err){formNote(err);return}closeNetForm();loadNets()})}(function(){var a=document.getElementById('net-add-btn');if(a)a.onclick=function(){openNetForm(null,null)};var c=document.getElementById('net-cancel-btn');if(c)c.onclick=closeNetForm;var s=document.getElementById('net-save-btn');if(s)s.onclick=saveNet;var sc=document.getElementById('net-scan-btn');if(sc)sc.onclick=scanNets;var w=document.querySelector('[data-section=\"wifi\"]');if(w)w.addEventListener('toggle',function(){if(w.open)loadNets()});loadNets()})()</script>\n"
     "</div></div></body></html>\n"
   ));
 

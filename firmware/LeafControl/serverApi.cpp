@@ -24,9 +24,10 @@
 #include <strings.h>
 #include <mbedtls/sha256.h>
 #include "configuration.h"
+#include "wifiNets.h"
 #include "serverCa.h"
 
-// Р“Р»РѕР±Р°Р»СЊРЅС‹Рµ Р·РЅР°С‡РµРЅРёСЏ, РєРѕС‚РѕСЂС‹Рµ РІРµРґС‘С‚ РѕСЃРЅРѕРІРЅРѕР№ СЃРєРµС‚С‡.
+// Глобальные значения, которые ведёт основной скетч.
 extern float currentSOC;
 extern float cabinTemp;
 extern bool isHvacOn;
@@ -37,9 +38,9 @@ extern EvBatteryData evData;
 // Версия прошивки, объявлена в основном скетче.
 extern const char* leafFwVersion;
 
-// ---------------------------------------------------------------- РЅР°СЃС‚СЂРѕР№РєРё
+// ---------------------------------------------------------------- настройки
 
-// РђРґСЂРµСЃ СЃРµСЂРІРµСЂР° РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ. РњРѕР¶РЅРѕ РїРµСЂРµРѕРїСЂРµРґРµР»РёС‚СЊ РІ NVS (РєР»СЋС‡ "base").
+// Адрес сервера по умолчанию. Можно переопределить в NVS (ключ "base").
 #ifndef LEAF_SERVER_BASE
 #define LEAF_SERVER_BASE "https://leaf.wargaelanor.keenetic.link"
 #endif
@@ -73,7 +74,7 @@ static volatile bool configDirty = false;
 
 static ServerCommandHandler cmdHandler = nullptr;
 
-// ---------------------------------------------------------------- СЃРѕСЃС‚РѕСЏРЅРёРµ
+// ---------------------------------------------------------------- состояние
 
 static unsigned long lastStateMs = 0;
 static unsigned long lastPollMs = 0;
@@ -104,7 +105,7 @@ static char recQueue[REC_QUEUE][220];
 static char recKind[REC_QUEUE][8];
 static int recHead = 0, recTail = 0, recCount = 0;
 
-// ---------------------------------------------------------------- СѓС‚РёР»РёС‚С‹
+// ---------------------------------------------------------------- утилиты
 
 static void rndHex(char* out, size_t len) {
   static const char* abc = "abcdefghijkmnpqrstuvwxyz23456789";
@@ -114,7 +115,7 @@ static void rndHex(char* out, size_t len) {
 
 static void loadConfig() {
   if (!prefs.begin("leafsrv", false)) {
-    Serial.println("[srv] NVS РЅРµРґРѕСЃС‚СѓРїРЅРѕ, СЂР°Р±РѕС‚Р°РµРј РЅР° Р·РЅР°С‡РµРЅРёСЏС… РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ");
+    Serial.println("[srv] NVS недоступно, работаем на значениях по умолчанию");
     return;
   }
   prefsReady = true;
@@ -129,7 +130,7 @@ static void loadConfig() {
   String token = prefs.getString("token", "");
 
   if (login.length() == 0 || pass.length() == 0) {
-    // РџРµСЂРІС‹Р№ Р·Р°РїСѓСЃРє: РІС‹РґР°С‘Рј СЃРѕР±СЃС‚РІРµРЅРЅС‹Рµ СѓС‡С‘С‚РЅС‹Рµ РґР°РЅРЅС‹Рµ.
+    // Первый запуск: выдаём собственные учётные данные.
     char l[24], p[20];
     char suffix[8];
     rndHex(suffix, 6);
@@ -141,11 +142,11 @@ static void loadConfig() {
     prefs.putString("pass", pass);
     Serial.println();
     Serial.println("==================================================");
-    Serial.println("[srv] РЈСЃС‚СЂРѕР№СЃС‚РІРѕ СЃРѕР·РґР°Р»Рѕ СЃРІРѕРё СѓС‡С‘С‚РЅС‹Рµ РґР°РЅРЅС‹Рµ:");
-    Serial.printf("[srv]   Р»РѕРіРёРЅ:  %s\n", login.c_str());
-    Serial.printf("[srv]   РїР°СЂРѕР»СЊ: %s\n", pass.c_str());
-    Serial.println("[srv] Р’РІРµРґРёС‚Рµ РёС… РІ РІРµР±-РёРЅС‚РµСЂС„РµР№СЃРµ СЃРµСЂРІРµСЂР° РїРѕСЃР»Рµ");
-    Serial.println("[srv] РѕРґРѕР±СЂРµРЅРёСЏ СѓСЃС‚СЂРѕР№СЃС‚РІР° Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂРѕРј.");
+    Serial.println("[srv] Устройство создало свои учётные данные:");
+    Serial.printf("[srv]   логин:  %s\n", login.c_str());
+    Serial.printf("[srv]   пароль: %s\n", pass.c_str());
+    Serial.println("[srv] Введите их в веб-интерфейсе сервера после");
+    Serial.println("[srv] одобрения устройства администратором.");
     Serial.println("==================================================");
     Serial.println();
   }
@@ -209,7 +210,7 @@ static bool splitUrl(const char* url, String& host, uint16_t& port, String& path
   return tls;
 }
 
-// Р’С‹РїРѕР»РЅСЏРµС‚ Р·Р°РїСЂРѕСЃ; РІРѕР·РІСЂР°С‰Р°РµС‚ HTTP-РєРѕРґ РёР»Рё РѕС‚СЂРёС†Р°С‚РµР»СЊРЅРѕРµ Р·РЅР°С‡РµРЅРёРµ РѕС€РёР±РєРё.
+// Выполняет запрос; возвращает HTTP-код или отрицательное значение ошибки.
 
 // Manual TLS request: HTTPClient returned an opaque -1, while a raw
 // exchange shows the exact failure point.
@@ -745,7 +746,7 @@ static void netDiag() {
   }
 }
 
-// ---------------------------------------------------------------- СЂРµРіРёСЃС‚СЂР°С†РёСЏ
+// ---------------------------------------------------------------- регистрация
 
 // Достаёт строковое значение по ключу, не завися от пробелов:
 // {"device_token": "abc"} и {"device_token":"abc"} дают одинаковый результат.
@@ -811,7 +812,7 @@ static void registerDevice() {
   sendConfig();
 }
 
-// ---------------------------------------------------------------- СЃРѕСЃС‚РѕСЏРЅРёРµ
+// ---------------------------------------------------------------- состояние
 
 static void sendHeartbeat() {
   char body[160];
@@ -892,7 +893,7 @@ static bool sendState() {
   return ok;
 }
 
-// ---------------------------------------------------------------- РєРѕРјР°РЅРґС‹
+// ---------------------------------------------------------------- команды
 
 // ---------------------------------------------------------------- settings
 
@@ -981,38 +982,59 @@ static void applyConfig(const char* argsJson) {
         return;
       }
       // Wi-Fi сети (1..3): SSID задаётся строкой, пароль — только вместе с ним.
+      // Пишутся в сохранённый список, а не в три старых ключа: wifiNetsSave()
+      // сам зеркалит первые три записи в conf_ssid*, так что sendConfig() ниже
+      // отправляет на сервер актуальные сети.
       if (!strcmp(key, "ssid")) {
-        setWifiSSID(sval);
+        if (!wifiNetsSetSsid(0, sval) || !wifiNetsSave()) {
+          Serial.println("[srv] config ssid rejected (duplicate or storage)");
+          return;
+        }
         configDirty = true;
         Serial.printf("[srv] config ssid = %s\n", sval);
         return;
       }
       if (!strcmp(key, "ssid2")) {
-        setWifiSSID2(sval);
+        if (!wifiNetsSetSsid(1, sval) || !wifiNetsSave()) {
+          Serial.println("[srv] config ssid2 rejected (duplicate or storage)");
+          return;
+        }
         configDirty = true;
         Serial.printf("[srv] config ssid2 = %s\n", sval);
         return;
       }
       if (!strcmp(key, "ssid3")) {
-        setWifiSSID3(sval);
+        if (!wifiNetsSetSsid(2, sval) || !wifiNetsSave()) {
+          Serial.println("[srv] config ssid3 rejected (duplicate or storage)");
+          return;
+        }
         configDirty = true;
         Serial.printf("[srv] config ssid3 = %s\n", sval);
         return;
       }
       if (!strcmp(key, "password")) {
-        setWifiPassword(sval);
+        if (!wifiNetsSetPass(0, sval) || !wifiNetsSave()) {
+          Serial.println("[srv] config password rejected (no such network)");
+          return;
+        }
         configDirty = true;
         Serial.println("[srv] config password updated");
         return;
       }
       if (!strcmp(key, "password2")) {
-        setWifiPassword2(sval);
+        if (!wifiNetsSetPass(1, sval) || !wifiNetsSave()) {
+          Serial.println("[srv] config password2 rejected (no such network)");
+          return;
+        }
         configDirty = true;
         Serial.println("[srv] config password2 updated");
         return;
       }
       if (!strcmp(key, "password3")) {
-        setWifiPassword3(sval);
+        if (!wifiNetsSetPass(2, sval) || !wifiNetsSave()) {
+          Serial.println("[srv] config password3 rejected (no such network)");
+          return;
+        }
         configDirty = true;
         Serial.println("[srv] config password3 updated");
         return;
@@ -1816,7 +1838,7 @@ static bool pollCommands() {
   return false;
 }
 
-// ---------------------------------------------------------------- Р·Р°РїРёСЃРё
+// ---------------------------------------------------------------- записи
 
 void serverApiOnRecord(const char* kind, const char* line) {
   if (!cfgEnabled) return;
@@ -1831,8 +1853,8 @@ void serverApiOnRecord(const char* kind, const char* line) {
   recCount++;
 }
 
-// РџР»Р°С‚Р° С…СЂР°РЅРёС‚ СЃРІРѕРё Р·Р°РїРёСЃРё РєР°Рє {"s":start,"e":end,"d":СЃРµРє,"k":РєРј,"w":Wh,"s0":..,"s1":..}
-// РЎРµСЂРІРµСЂ Р¶РґС‘С‚ {kind,started_at,ended_at,duration_s,distance_km,energy_kwh,soc_start,soc_end}
+// Плата хранит свои записи как {"s":start,"e":end,"d":сек,"k":км,"w":Wh,"s0":..,"s1":..}
+// Сервер ждёт {kind,started_at,ended_at,duration_s,distance_km,energy_kwh,soc_start,soc_end}
 void serverApiClearRecords(const char* scope) {
   bool trips = !strcmp(scope, "trips") || !strcmp(scope, "all");
   bool charges = !strcmp(scope, "charges") || !strcmp(scope, "all");
@@ -1946,7 +1968,7 @@ static bool sendOneRecord() {
 
   String resp;
   if (postJson("/api/device/session", body, resp)) {
-    Serial.printf("[srv] Р·Р°РїРёСЃСЊ %s РѕС‚РїСЂР°РІР»РµРЅР°\n", kind);
+    Serial.printf("[srv] запись %s отправлена\n", kind);
     tripLogNoteRecordSent((uint32_t)e);
     if (queued) {
       recHead = (recHead + 1) % REC_QUEUE;
@@ -1962,8 +1984,8 @@ static bool sendOneRecord() {
 
 void serverApiBegin() {
   loadConfig();
-  Serial.printf("[srv] СЃРµСЂРІРµСЂ: %s, СѓС‡С‘С‚РєР°: %s, %s\n", cfgBase, cfgLogin,
-                cfgEnabled ? "РІРєР»СЋС‡РµРЅРѕ" : "РІС‹РєР»СЋС‡РµРЅРѕ");
+  Serial.printf("[srv] сервер: %s, учётка: %s, %s\n", cfgBase, cfgLogin,
+                cfgEnabled ? "включено" : "выключено");
 }
 
 void serverApiApplyConfig(const char* argsJson) { applyConfig(argsJson); }

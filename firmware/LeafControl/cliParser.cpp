@@ -1,6 +1,7 @@
 #include "cliParser.h"
 #include <Arduino.h>
 #include "configuration.h"
+#include "wifiNets.h"
 #include "canInterface.h"
 #include "evCanLeaf.h"
 #include "vehicleTypes.h"
@@ -11,6 +12,46 @@
 
 // Из LeafControl.ino: принудительное переподключение Wi-Fi без перезагрузки.
 extern void wifiForceReconnect();
+// Из LeafControl.ino: применить сохранённые сетевые настройки к живому радио.
+extern void applyNetworkSettingsNow();
+
+// "ssid", "ssid2" and "ssid3" have always meant "the Nth saved network", so
+// the serial commands address positions in the saved-network list instead of
+// the three legacy NVS keys. The change is written at once and applied to the
+// running radio; a reboot is not needed and no longer claimed.
+static ConfigStatus cliWifiSetSsid(uint8_t slot, const char* ssid) {
+  // "set ssid3" is the way to drop a profile, but people type 'set ssid3 ""'
+  // out of habit, and the rest-of-line token would then be the two quote
+  // characters themselves - which used to be saved as a real network name.
+  if (ssid && ssid[0] && (ssid[0] == '"' || ssid[0] == '\'') &&
+      strlen(ssid) >= 2 && ssid[strlen(ssid) - 1] == ssid[0]) {
+    String bare = String(ssid).substring(1, strlen(ssid) - 1);
+    bare.trim();
+    return cliWifiSetSsid(slot, bare.c_str());
+  }
+  if (!wifiNetsSetSsid(slot, ssid)) return ConfigStatus::ERROR_UNKNOWN;
+  if (!wifiNetsSave()) {
+    Serial.println("Error: the network list no longer fits in storage.");
+    return ConfigStatus::ERROR_LENGTH;
+  }
+  applyNetworkSettingsNow();
+  Serial.printf("Saved networks: %u, slot %u applied without a reboot.\n",
+                (unsigned)wifiNetsCount(), (unsigned)(slot + 1));
+  return ConfigStatus::OK;
+}
+
+static ConfigStatus cliWifiSetPass(uint8_t slot, const char* pass) {
+  if (!wifiNetsSetPass(slot, pass)) {
+    Serial.println("Error: nothing saved in that slot yet - set the SSID first.");
+    return ConfigStatus::ERROR_UNKNOWN;
+  }
+  if (!wifiNetsSave()) {
+    Serial.println("Error: the network list no longer fits in storage.");
+    return ConfigStatus::ERROR_LENGTH;
+  }
+  applyNetworkSettingsNow();
+  return ConfigStatus::OK;
+}
 
 // Live vehicle state, defined in LeafControl.ino (diagnostics only)
 extern float currentSOC;
@@ -35,12 +76,17 @@ void executeCommand(char* cmd) {
         bool showSecrets = (option != NULL && strcmp(option, "--secrets") == 0);
 
         Serial.println("Current Configuration:");
-        Serial.printf("  ssid: %s\n", getWifiSSID());
-        Serial.printf("  password: %s\n", showSecrets ? getWifiPassword() : "****");
-        Serial.printf("  ssid2: %s\n", getWifiSSID2());
-        Serial.printf("  password2: %s\n", showSecrets ? getWifiPassword2() : "****");
-        Serial.printf("  ssid3: %s\n", getWifiSSID3());
-        Serial.printf("  password3: %s\n", showSecrets ? getWifiPassword3() : "****");
+        // The saved-network list is the live store; the legacy keys only mirror
+        // its first three entries, so print the list itself.
+        for (uint8_t n = 0; n < wifiNetsCount(); n++) {
+          Serial.printf("  ssid%u: %s\n", (unsigned)(n + 1), wifiNetsSsid(n));
+          Serial.printf("  password%u: %s\n", (unsigned)(n + 1),
+                        showSecrets ? wifiNetsPass(n) : "****");
+        }
+        for (uint8_t n = wifiNetsCount() + 1; n <= 3; n++) {
+          Serial.printf("  ssid%u: \n", (unsigned)n);
+          Serial.printf("  password%u: ****\n", (unsigned)n);
+        }
         Serial.printf("  ap_ssid: %s\n", getApSSID());
         Serial.printf("  ap_password: %s\n", showSecrets ? getApPassword() : "****");
         Serial.printf("  hostName: %s\n", getHostName());
@@ -65,11 +111,11 @@ void executeCommand(char* cmd) {
     else if (strcmp(command, "get") == 0) {
         char* key = strtok(NULL, " ");
         if (key != NULL) {
-            if (strcmp(key, "ssid") == 0) Serial.println(getWifiSSID());
+            if (strcmp(key, "ssid") == 0) Serial.println(wifiNetsSsid(0));
             else if (strcmp(key, "password") == 0) Serial.println("****");
-            else if (strcmp(key, "ssid2") == 0) Serial.println(getWifiSSID2());
+            else if (strcmp(key, "ssid2") == 0) Serial.println(wifiNetsSsid(1));
             else if (strcmp(key, "password2") == 0) Serial.println("****");
-            else if (strcmp(key, "ssid3") == 0) Serial.println(getWifiSSID3());
+            else if (strcmp(key, "ssid3") == 0) Serial.println(wifiNetsSsid(2));
             else if (strcmp(key, "password3") == 0) Serial.println("****");
             else if (strcmp(key, "ap_ssid") == 0) Serial.println(getApSSID());
             else if (strcmp(key, "ap_password") == 0) Serial.println("****");
@@ -106,12 +152,12 @@ void executeCommand(char* cmd) {
               status = setRemoteTransport(m == 1 ? RemoteTransport::SERVER : RemoteTransport::LOCAL);
               setUiLite(m == 1);
             }
-            else if (strcmp(key, "ssid") == 0) status = setWifiSSID(val);
-            else if (strcmp(key, "password") == 0) status = setWifiPassword(val);
-            else if (strcmp(key, "ssid2") == 0) status = setWifiSSID2(val);
-            else if (strcmp(key, "password2") == 0) status = setWifiPassword2(val);
-            else if (strcmp(key, "ssid3") == 0) status = setWifiSSID3(val);
-            else if (strcmp(key, "password3") == 0) status = setWifiPassword3(val);
+            else if (strcmp(key, "ssid") == 0) status = cliWifiSetSsid(0, val);
+            else if (strcmp(key, "password") == 0) status = cliWifiSetPass(0, val);
+            else if (strcmp(key, "ssid2") == 0) status = cliWifiSetSsid(1, val);
+            else if (strcmp(key, "password2") == 0) status = cliWifiSetPass(1, val);
+            else if (strcmp(key, "ssid3") == 0) status = cliWifiSetSsid(2, val);
+            else if (strcmp(key, "password3") == 0) status = cliWifiSetPass(2, val);
             else if (strcmp(key, "ap_ssid") == 0) status = setApSSID(val);
             else if (strcmp(key, "ap_password") == 0) status = setApPassword(val);
             else if (strcmp(key, "hostName") == 0) status = setHostName(val);

@@ -9,6 +9,7 @@
 #include <esp_system.h>
 #include <sys/time.h>
 #include "configuration.h"
+#include "wifiNets.h"
 #include "cliParser.h"
 #include "canLeafZE1.h"
 #include "evCanLeaf.h"
@@ -29,8 +30,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.231"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: AP follows the STA channel (leaf.local mDNS), captive DNS off on LAN"
+#define LEAF_FIRMWARE_VERSION "FR-2can.232"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: Wi-Fi network list up to 30, settings applied without reboot"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -73,6 +74,12 @@ bool captivePortalActive = false;
 static uint8_t apChannelInUse = 0;
 unsigned long rebootPendingAt = 0;
 static uint8_t rebootPendingReason = 0;
+// Applies saved network settings while the board runs: the AP is re-created,
+// mDNS/NBNS are re-bound to the new name and the STA re-associates only when
+// the profile it is on actually changed. A reboot used to be the only way,
+// which cost 30+ s of unreachable board and made "leave the settings page"
+// look like a crash.
+void applyNetworkSettingsNow();
 RTC_DATA_ATTR static uint8_t lastSoftwareRestart = 0;
 
 // The reason must survive the reset it describes. RTC memory was not reliable
@@ -761,7 +768,7 @@ void handleRootEntry() {
 // Defined near the OTA handlers; the net page posts /fw_update to it.
 void handleServerFirmwareUpdate();
 
-// /ui?mode=lite|full вЂ” remembers the choice in NVS so it survives a reboot.
+// /ui?mode=lite|full — remembers the choice in NVS so it survives a reboot.
 void handleUiSwitch() {
   bool lite = server.arg("mode") != "full";
   setUiLite(lite);
@@ -1490,9 +1497,9 @@ void handleOtaUpload() {
 
 void handleOtaResult() {
   if (Update.hasError()) {
-    server.send(500, "text/plain", "Update failed вЂ” СЃРјРѕС‚СЂРёС‚Рµ /ota РёР»Рё serial-Р»РѕРі");
+    server.send(500, "text/plain", "Update failed — смотрите /ota или serial-лог");
   } else {
-    server.send(200, "text/plain", "OK, РїРµСЂРµР·Р°РіСЂСѓР·РєР°вЂ¦");
+    server.send(200, "text/plain", "OK, перезагрузка…");
     rebootPendingAt = millis() + 1500;
     rebootPendingReason = 2;
   }
@@ -1527,7 +1534,7 @@ void setupArduinoOTA() {
 }
 
 void handleSettings() {
-  const char* result = server.hasArg("saved") ? "Saved. Rebooting..." : nullptr;
+  const char* result = server.hasArg("saved") ? "Сохранено." : nullptr;
   sendSettingsPage(server, result);
 }
 
@@ -1539,28 +1546,8 @@ void handleSettingsSave() {
     setRemoteTransport(static_cast<RemoteTransport>(remoteMode));
   }
 
-
-  // Wi-Fi STA (empty SSID = STA disabled)
-  String wifiSsid = server.arg("wifi_ssid");
-  wifiSsid.trim();
-  setWifiSSID(wifiSsid.c_str());
-  // Empty password field = keep current password
-  if (server.hasArg("wifi_password") && server.arg("wifi_password").length() > 0) {
-    setWifiPassword(server.arg("wifi_password").c_str());
-  }
-
-  String wifiSsid2 = server.arg("wifi_ssid2");
-  wifiSsid2.trim();
-  setWifiSSID2(wifiSsid2.c_str());
-  if (server.hasArg("wifi_password2") && server.arg("wifi_password2").length() > 0) {
-    setWifiPassword2(server.arg("wifi_password2").c_str());
-  }
-  String wifiSsid3 = server.arg("wifi_ssid3");
-  wifiSsid3.trim();
-  setWifiSSID3(wifiSsid3.c_str());
-  if (server.hasArg("wifi_password3") && server.arg("wifi_password3").length() > 0) {
-    setWifiPassword3(server.arg("wifi_password3").c_str());
-  }
+  // Wi-Fi networks are edited through /api/wifi/nets* (add / change / delete),
+  // so the form below only carries the access point and the board name.
 
   // Wi-Fi AP (empty SSID = AP disabled)
   String apSsid = server.arg("ap_ssid");
@@ -1571,6 +1558,13 @@ void handleSettingsSave() {
     if (apPassStatus != ConfigStatus::OK) {
       Serial.println("AP password rejected (must be >= 8 chars), keeping previous");
     }
+  }
+
+  // Name the board answers to on the network (leaf.local).
+  if (server.hasArg("host_name")) {
+    String host = server.arg("host_name");
+    host.trim();
+    if (host.length() > 0) setHostName(host.c_str());
   }
 
   setLockingEnabled(server.hasArg("locking_enabled"));
@@ -1648,42 +1642,47 @@ void handleSettingsSave() {
         (uint8_t)server.arg("night_to").toInt());
   }
 
-  Serial.print(" wifi_ssid=");
-  Serial.print(getWifiSSID());
-  Serial.print(" wifi_ssid2=");
-  Serial.print(getWifiSSID2());
-  Serial.print(" wifi_ssid3=");
-  Serial.print(getWifiSSID3());
   Serial.print(" ap_ssid=");
   Serial.println(getApSSID());
 
-  rebootPendingAt = millis() + 2000;
-  rebootPendingReason = 3;
+  // Applied live. A reboot used to follow every save, which cost 30+ s of an
+  // unreachable board and made leaving the settings page look like a crash.
+  applyNetworkSettingsNow();
   server.sendHeader("Location", "/settings?saved=1");
   server.send(303);
 }
 
-// Narrow endpoint for provisioning extra STA profiles without submitting the
+// Narrow endpoint for provisioning extra saved networks without submitting the
 // full settings form (where absent checkboxes intentionally mean "disabled").
+// Kept for the Android app: the SSIDs it sends are added to the network list,
+// duplicates are ignored, and nothing restarts the board.
 void handleWifiProfilesSave() {
+  bool changed = false;
   for (uint8_t profile = 2; profile <= 3; profile++) {
     String suffix = String(profile);
     String ssidKey = "wifi_ssid" + suffix;
     String passwordKey = "wifi_password" + suffix;
-    if (server.hasArg(ssidKey)) {
-      String ssid = server.arg(ssidKey);
-      ssid.trim();
-      if (profile == 2) setWifiSSID2(ssid.c_str());
-      else setWifiSSID3(ssid.c_str());
-    }
-    if (server.hasArg(passwordKey) && server.arg(passwordKey).length() > 0) {
-      if (profile == 2) setWifiPassword2(server.arg(passwordKey).c_str());
-      else setWifiPassword3(server.arg(passwordKey).c_str());
+    if (!server.hasArg(ssidKey)) continue;
+    String ssid = server.arg(ssidKey);
+    ssid.trim();
+    if (ssid.length() == 0) continue;
+    String pass = server.hasArg(passwordKey) ? server.arg(passwordKey) : String("");
+    int existing = wifiNetsFindSsid(ssid.c_str());
+    if (existing >= 0) {
+      if (pass.length() > 0 &&
+          wifiNetsUpdate((uint8_t)existing, nullptr, ssid.c_str(), pass.c_str())) {
+        changed = true;
+      }
+    } else if (wifiNetsAdd(nullptr, ssid.c_str(), pass.c_str())) {
+      changed = true;
     }
   }
-  rebootPendingAt = millis() + 2000;
-  rebootPendingReason = 4;
-  server.send(200, "application/json", "{\"ok\":true,\"rebooting\":true}");
+  if (changed && !wifiNetsSave()) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"storage_full\"}");
+    return;
+  }
+  applyNetworkSettingsNow();
+  server.send(200, "application/json", "{\"ok\":true,\"rebooting\":false}");
 }
 
 // --- JSON config API for the native app -------------------------------------
@@ -1755,6 +1754,155 @@ static bool jsonInt(const String& body, const char* key, long& out) {
   return true;
 }
 
+// ---- Saved Wi-Fi networks (the settings page edits this list) ------------
+// SSIDs are free text and may contain quotes or backslashes, which would
+// break the JSON and make the whole settings section fail to load.
+static String jsonEscapeStr(const char* s) {
+  String out;
+  for (const char* p = s ? s : ""; *p; p++) {
+    unsigned char c = (unsigned char)*p;
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char hex[7];
+          snprintf(hex, sizeof(hex), "\\u%04x", c);
+          out += hex;
+        } else {
+          out += (char)c;
+        }
+    }
+  }
+  return out;
+}
+
+// GET: the whole list, plus the network the board is on right now. The
+// password is never sent out; only a flag says whether one is stored.
+void handleWifiNetsGet() {
+  noteUserActivity();
+  String out = "{\"count\":";
+  out += String((int)wifiNetsCount());
+  out += ",\"max\":";
+  out += String(WIFI_NET_MAX);
+  out += ",\"current\":\"";
+  out += (WiFi.status() == WL_CONNECTED) ? WiFi.SSID() : String("");
+  out += "\",\"ip\":\"";
+  out += (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("");
+  out += "\",\"nets\":[";
+  for (uint8_t i = 0; i < wifiNetsCount(); i++) {
+    if (i) out += ",";
+    out += "{\"i\":";
+    out += String((int)i);
+    out += ",\"name\":\"";
+    out += jsonEscapeStr(wifiNetsName(i));
+    out += "\",\"ssid\":\"";
+    out += jsonEscapeStr(wifiNetsSsid(i));
+    out += "\",\"pass_set\":";
+    out += strlen(wifiNetsPass(i)) > 0 ? "true" : "false";
+    out += ",\"active\":";
+    out += (WiFi.status() == WL_CONNECTED &&
+            !strcmp(wifiNetsSsid(i), WiFi.SSID().c_str())) ? "true" : "false";
+    out += "}";
+  }
+  out += "]}";
+  server.send(200, "application/json", out);
+}
+
+// POST: add one network. Body is JSON {"name":..,"ssid":..,"pass":..}.
+void handleWifiNetsAdd() {
+  if (!sameOriginPost()) {
+    server.send(403, "application/json", "{\"error\":\"forbidden\"}");
+    return;
+  }
+  noteUserActivity();
+  String body = server.hasArg("plain") ? server.arg("plain") : String("");
+  String name, ssid, pass;
+  if (!jsonStr(body, "ssid", ssid)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"no_ssid\"}");
+    return;
+  }
+  ssid.trim();
+  jsonStr(body, "name", name);
+  name.trim();
+  jsonStr(body, "pass", pass);
+  if (wifiNetsFindSsid(ssid.c_str()) >= 0) {
+    server.send(409, "application/json", "{\"ok\":false,\"error\":\"duplicate\"}");
+    return;
+  }
+  if (!wifiNetsAdd(name.c_str(), ssid.c_str(), pass.c_str())) {
+    server.send(400, "application/json",
+                "{\"ok\":false,\"error\":\"full_or_invalid\"}");
+    return;
+  }
+  if (!wifiNetsSave()) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"storage_full\"}");
+    return;
+  }
+  applyNetworkSettingsNow();
+  server.send(200, "application/json", "{\"ok\":true,\"rebooting\":false}");
+}
+
+// POST: change one entry in place. Body {"i":..,"name":..,"ssid":..,
+// "pass":..} with an empty pass meaning "keep the stored password".
+void handleWifiNetsUpdate() {
+  if (!sameOriginPost()) {
+    server.send(403, "application/json", "{\"error\":\"forbidden\"}");
+    return;
+  }
+  noteUserActivity();
+  String body = server.hasArg("plain") ? server.arg("plain") : String("");
+  long idx = -1;
+  if (!jsonInt(body, "i", idx) || idx < 0 || idx >= wifiNetsCount()) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad_index\"}");
+    return;
+  }
+  String name, ssid, pass;
+  jsonStr(body, "name", name);
+  name.trim();
+  jsonStr(body, "ssid", ssid);
+  ssid.trim();
+  jsonStr(body, "pass", pass);
+  const char* keepSsid = ssid.length() ? ssid.c_str() : wifiNetsSsid((uint8_t)idx);
+  const char* keepPass = pass.length() ? pass.c_str() : wifiNetsPass((uint8_t)idx);
+  if (!wifiNetsUpdate((uint8_t)idx, name.c_str(), keepSsid, keepPass)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid_or_duplicate\"}");
+    return;
+  }
+  if (!wifiNetsSave()) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"storage_full\"}");
+    return;
+  }
+  applyNetworkSettingsNow();
+  server.send(200, "application/json", "{\"ok\":true,\"rebooting\":false}");
+}
+
+// POST: drop one entry. Body {"i":..}.
+void handleWifiNetsRemove() {
+  if (!sameOriginPost()) {
+    server.send(403, "application/json", "{\"error\":\"forbidden\"}");
+    return;
+  }
+  noteUserActivity();
+  String body = server.hasArg("plain") ? server.arg("plain") : String("");
+  long idx = -1;
+  if (!jsonInt(body, "i", idx) || idx < 0 || idx >= wifiNetsCount()) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad_index\"}");
+    return;
+  }
+  wifiNetsRemove((uint8_t)idx);
+  if (!wifiNetsSave()) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"storage_full\"}");
+    return;
+  }
+  applyNetworkSettingsNow();
+  server.send(200, "application/json", "{\"ok\":true,\"rebooting\":false}");
+}
+
+
 static bool jsonFloat(const String& body, const char* key, float& out) {
   String v;
   if (!jsonFindValue(body, key, v)) return false;
@@ -1769,12 +1917,15 @@ void handleApiConfigGet() {
   out += "\",\"board\":\""; out += BOARD_NAME;
   out += "\",\"server_base\":\""; out += serverApiBase();
   out += "\",\"remote_mode\":"; out += String((int)getRemoteTransport());
-  out += ",\"wifi_ssid\":\""; out += getWifiSSID();
-  out += "\",\"wifi_password_set\":"; out += strlen(getWifiPassword()) > 0 ? "true" : "false";
-  out += ",\"wifi_ssid2\":\""; out += getWifiSSID2();
-  out += "\",\"wifi_password2_set\":"; out += strlen(getWifiPassword2()) > 0 ? "true" : "false";
-  out += ",\"wifi_ssid3\":\""; out += getWifiSSID3();
-  out += "\",\"wifi_password3_set\":"; out += strlen(getWifiPassword3()) > 0 ? "true" : "false";
+  // The app still shows three network slots; they are the first three entries
+  // of the saved-network list, which the board page can extend to 30.
+  out += ",\"wifi_ssid\":\""; out += jsonEscapeStr(wifiNetsSsid(0));
+  out += "\",\"wifi_password_set\":"; out += strlen(wifiNetsPass(0)) > 0 ? "true" : "false";
+  out += ",\"wifi_ssid2\":\""; out += jsonEscapeStr(wifiNetsSsid(1));
+  out += "\",\"wifi_password2_set\":"; out += strlen(wifiNetsPass(1)) > 0 ? "true" : "false";
+  out += ",\"wifi_ssid3\":\""; out += jsonEscapeStr(wifiNetsSsid(2));
+  out += "\",\"wifi_password3_set\":"; out += strlen(wifiNetsPass(2)) > 0 ? "true" : "false";
+  out += ",\"wifi_nets\":"; out += String((int)wifiNetsCount());
   out += ",\"ap_ssid\":\""; out += getApSSID();
   out += "\",\"ap_password_set\":"; out += strlen(getApPassword()) > 0 ? "true" : "false";
   out += ",\"host_name\":\""; out += getHostName();
@@ -1804,7 +1955,7 @@ void handleApiConfigGet() {
   out += ",\"sim_month_mb\":"; out += String(simTrafficInfo().monthMb, 2);
   out += ",\"sim_blocked\":"; out += simTrafficBlocked() ? "true" : "false";
   out += "}";
-  // the endpoint still returns 200. An odd quote count means malformed вЂ”
+  // the endpoint still returns 200. An odd quote count means malformed —
   // answer with a small valid object instead of poisoning the app.
   {
     int quotes = 0;
@@ -1840,7 +1991,10 @@ void handleApiConfigSave() {
     setRemoteTransport(static_cast<RemoteTransport>(n));
   }
 
-  if (jsonStr(body, "wifi_ssid", s)) { s.trim(); setWifiSSID(s.c_str()); }
+  // The Android app still sends the three legacy profile fields. They are
+  // upserted into the saved-network list so both UIs write one store.
+  bool netsChanged = false;
+  if (jsonStr(body, "wifi_ssid", s)) { s.trim(); if (s.length()) netsChanged |= wifiNetsUpsert(s.c_str(), nullptr); }
   if (jsonStr(body, "server_base", s)) {
     s.trim();
     if (s.length() > 0) {
@@ -1853,11 +2007,12 @@ void handleApiConfigSave() {
     s.trim();
     serverApiSetLan((s == "off") ? "" : s.c_str());
   }
-  if (jsonStr(body, "wifi_password", s) && s.length() > 0) setWifiPassword(s.c_str());
-  if (jsonStr(body, "wifi_ssid2", s)) { s.trim(); setWifiSSID2(s.c_str()); }
-  if (jsonStr(body, "wifi_password2", s) && s.length() > 0) setWifiPassword2(s.c_str());
-  if (jsonStr(body, "wifi_ssid3", s)) { s.trim(); setWifiSSID3(s.c_str()); }
-  if (jsonStr(body, "wifi_password3", s) && s.length() > 0) setWifiPassword3(s.c_str());
+  if (jsonStr(body, "wifi_password", s) && s.length() > 0) {
+    // Password for the first saved network (the app sends it with wifi_ssid).
+    if (wifiNetsCount() > 0) netsChanged |= wifiNetsUpdate(0, nullptr, wifiNetsSsid(0), s.c_str());
+  }
+  if (jsonStr(body, "wifi_ssid2", s)) { s.trim(); if (s.length()) netsChanged |= wifiNetsUpsert(s.c_str(), nullptr); }
+  if (jsonStr(body, "wifi_ssid3", s)) { s.trim(); if (s.length()) netsChanged |= wifiNetsUpsert(s.c_str(), nullptr); }
 
   if (jsonStr(body, "ap_ssid", s)) { s.trim(); setApSSID(s.c_str()); }
   if (jsonStr(body, "ap_password", s) && s.length() > 0) {
@@ -1909,21 +2064,26 @@ void handleApiConfigSave() {
     if (setSimTrafficLimitMb((int)n) == ConfigStatus::OK) simTrafficRefresh();
   }
 
-  // Wi-Fi сети (1..3): пустые SSID/пароли ничего не меняют.
-  if (jsonStr(body, "ssid", s)) { s.trim(); if (s.length() > 0) setWifiSSID(s.c_str()); }
-  if (jsonStr(body, "password", s) && s.length() > 0) setWifiPassword(s.c_str());
-  if (jsonStr(body, "ssid2", s)) { s.trim(); if (s.length() > 0) setWifiSSID2(s.c_str()); }
-  if (jsonStr(body, "password2", s) && s.length() > 0) setWifiPassword2(s.c_str());
-  if (jsonStr(body, "ssid3", s)) { s.trim(); if (s.length() > 0) setWifiSSID3(s.c_str()); }
-  if (jsonStr(body, "password3", s) && s.length() > 0) setWifiPassword3(s.c_str());
-
-  if (!noReboot) {
-    rebootPendingAt = millis() + 2000;
-    rebootPendingReason = 3;
-    server.send(200, "application/json", "{\"ok\":true,\"rebooting\":true}");
-  } else {
-    server.send(200, "application/json", "{\"ok\":true,\"rebooting\":false}");
+  // Wi-Fi networks (1..3): empty SSID/passwords change nothing.
+  if (jsonStr(body, "ssid", s)) { s.trim(); if (s.length() > 0) netsChanged |= wifiNetsUpsert(s.c_str(), nullptr); }
+  if (jsonStr(body, "password", s) && s.length() > 0 && wifiNetsCount() > 0) {
+    netsChanged |= wifiNetsUpdate(0, nullptr, wifiNetsSsid(0), s.c_str());
   }
+  if (jsonStr(body, "ssid2", s)) { s.trim(); if (s.length() > 0) netsChanged |= wifiNetsUpsert(s.c_str(), nullptr); }
+  if (jsonStr(body, "ssid3", s)) { s.trim(); if (s.length() > 0) netsChanged |= wifiNetsUpsert(s.c_str(), nullptr); }
+
+  if (netsChanged && !wifiNetsSave()) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"storage_full\"}");
+    return;
+  }
+
+  // Applied live: the radio picks up the access point, the name and the saved
+  // networks without a restart. noReboot is kept in the request only for
+  // compatibility with the Android app; the board no longer reboots itself
+  // after a save, because that looked like a crash and cost 30+ s offline.
+  (void)noReboot;
+  applyNetworkSettingsNow();
+  server.send(200, "application/json", "{\"ok\":true,\"rebooting\":false}");
 }
 
 void handleCarAwake() {
@@ -2049,7 +2209,7 @@ void handleEvPackStatus(float voltage, float current) {
   packPubPending = false;
   lastPubbedV = voltage;
   lastPubbedA = current;
-  // force: while active the 1 s cadence is a heartbeat вЂ” identical values
+  // force: while active the 1 s cadence is a heartbeat — identical values
   // are still published so the live view visibly ticks.
 }
 
@@ -2378,35 +2538,32 @@ void handleRhlOff() {
 }
 
 
+// The saved-network list (up to WIFI_NET_MAX entries) lives in wifiNets.*.
+// "Profile" below just means an index into that list, kept as the name the
+// reconnect logic already uses.
 static const char* wifiProfileSsid(uint8_t index) {
-  if (index == 0) return getWifiSSID();
-  if (index == 1) return getWifiSSID2();
-  return getWifiSSID3();
+  return wifiNetsSsid(index);
 }
 
-
 static const char* wifiProfilePassword(uint8_t index) {
-  if (index == 0) return getWifiPassword();
-  if (index == 1) return getWifiPassword2();
-  return getWifiPassword3();
+  return wifiNetsPass(index);
 }
 
 static bool wifiStaEnabled() {
-  for (uint8_t i = 0; i < 3; i++) {
-    if (strlen(wifiProfileSsid(i)) > 0) return true;
-  }
-  return false;
+  return wifiNetsCount() > 0;
 }
 
 static void connectWifiProfile(bool rotateProfile = false) {
   int bestProfile = -1;
   int bestRssi = -1000;
+  uint8_t total = wifiNetsCount();
+  if (total == 0) return;
   if (rotateProfile) {
-    for (uint8_t step = 1; step <= 3; step++) {
-      uint8_t candidate = (currentWifiProfile + step) % 3;
+    for (uint8_t step = 1; step <= total; step++) {
+      uint8_t candidate = (uint8_t)((currentWifiProfile + step) % total);
       if (wifiProfileSsid(candidate)[0]) { bestProfile = candidate; break; }
     }
-  } else if (wifiProfileSsid(currentWifiProfile)[0]) {
+  } else if (currentWifiProfile < total && wifiProfileSsid(currentWifiProfile)[0]) {
     // Остаёмся на текущем профиле: смена профиля на каждой попытке гоняет плату
     // по сети, которую здесь не видно.
     bestProfile = currentWifiProfile;
@@ -2414,7 +2571,7 @@ static void connectWifiProfile(bool rotateProfile = false) {
     // Do not block boot on a scan: a hidden/weak AP may be missed, while a
     // direct association can still succeed. Try the preferred saved profile
     // first; the reconnect path rotates through the remaining profiles.
-    for (uint8_t profile = 0; profile < 3; profile++) {
+    for (uint8_t profile = 0; profile < total; profile++) {
       if (wifiProfileSsid(profile)[0]) { bestProfile = profile; break; }
     }
   }
@@ -2439,6 +2596,49 @@ void wifiForceReconnect() {
   WiFi.disconnect(false, false);
   delay(400);
   connectWifiProfile();
+}
+
+// Apply saved network settings to the running radio. Everything here used to
+// require a reboot, which cost 30+ s of an unreachable board, made "leave the
+// settings page" look like a crash and - because the reboot also dropped the
+// AP - forced the user to reconnect the phone to the old access point name.
+void applyNetworkSettingsNow() {
+  // 1. Own access point: re-create it so a new name/password takes effect.
+  if (strlen(getApSSID()) > 0) {
+    if ((WiFi.getMode() & WIFI_AP) == 0) {
+      WiFi.mode((wifi_mode_t)(WiFi.getMode() | WIFI_AP));
+    }
+    startSoftAp();
+  } else if ((WiFi.getMode() & WIFI_AP) != 0) {
+    WiFi.softAPdisconnect(true);
+    apChannelInUse = 0;
+    Serial.println("WiFi: access point disabled");
+  }
+
+  // 2. Board name: the responders hold on to the old name until re-bound.
+  if (mdnsUp) {
+    stopMdnsServices();
+    startMdnsServices();
+  }
+
+  // 3. Saved networks: only re-associate when the profile actually in use
+  // changed. Editing an unused slot must not drop a live connection.
+  if (!wifiStaEnabled()) {
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFi.disconnect(false, false);
+      Serial.println("WiFi: no saved network left, association stopped");
+    }
+  } else {
+    const char* want = wifiProfileSsid(currentWifiProfile);
+    bool changed = (strlen(want) == 0) || (WiFi.SSID() != String(want));
+    if (changed || WiFi.status() != WL_CONNECTED) {
+      Serial.println("WiFi: profile changed, re-associating without a reboot");
+      connectWifiProfile();
+    }
+  }
+
+  // 4. The AP must sit on the same channel as the STA.
+  reconcileApChannel();
 }
 
 void manageWiFi() {
@@ -2572,7 +2772,7 @@ void manageWiFi() {
     Serial.println("\nWi-Fi connected!");
     wifiRadioRestarts = 0;
     profileFails = 0;
-    // The saved network is reachable again вЂ” the next reboot must not raise
+    // The saved network is reachable again — the next reboot must not raise
     // the setup AP on the stale recovery hint.
     if (getWifiRecoveryHint()) setWifiRecoveryHint(false);
     if (!timeSyncStarted) {
@@ -2655,9 +2855,9 @@ void wifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   }
 }
 
-// --- РљРѕРјР°РЅРґС‹ СЃ СЃРµСЂРІРµСЂР° LeafControl ---------------------------------------
-// РЎРµСЂРІРµСЂ РїСЂРёСЃС‹Р»Р°РµС‚ РёРјСЏ РєРѕРјР°РЅРґС‹ Рё Р°СЂРіСѓРјРµРЅС‚С‹; РёСЃРїРѕР»РЅСЏРµРј С‚Рµ Р¶Рµ РїРѕСЃР»РµРґРѕРІР°С‚РµР»СЊРЅРѕСЃС‚Рё,
-// С‡С‚Рѕ Рё Р»РѕРєР°Р»СЊРЅС‹Рµ РєРЅРѕРїРєРё РІРµР±-РёРЅС‚РµСЂС„РµР№СЃР°.
+// --- Команды с сервера LeafControl ---------------------------------------
+// Сервер присылает имя команды Рё аргументы; исполняем те же последовательности,
+// что Рё локальные кнопки веб-интерфейса.
 static void handleServerCommand(const char* name, const char* argsJson) {
   if (!strcmp(name, "history_clear")) {
     // Сервер — источник правды: очистка истории приходит сюда even if the
@@ -2702,7 +2902,7 @@ static void handleServerCommand(const char* name, const char* argsJson) {
   } else if (!strcmp(name, "charge_stop")) {
     startSequence(CanSequence::CHARGE_OFF, millis(), "server");
   } else {
-    Serial.printf("[srv] РЅРµРёР·РІРµСЃС‚РЅР°СЏ РєРѕРјР°РЅРґР°: %s\n", name);
+    Serial.printf("[srv] неизвестная команда: %s\n", name);
   }
 }
 
@@ -2728,6 +2928,7 @@ void setup() {
                 BOARD_NAME, (unsigned)ESP.getPsramSize(), (unsigned)ESP.getFlashChipSize());
   WiFi.onEvent(wifiEvent);
   initConfiguration();
+  wifiNetsInit();
   loadWifiStats();
   clockRestore();
   simTrafficInit();
@@ -2832,7 +3033,7 @@ void setup() {
   else {
     // Never run with the radio fully off: with both SSIDs empty the settings
     // page would be unreachable (serial CLI only). Fall back to a config AP.
-    Serial.println("WiFi disabled вЂ” starting fallback AP \"LeafControl-Setup\"");
+    Serial.println("WiFi disabled — starting fallback AP \"LeafControl-Setup\"");
     WiFi.mode(WIFI_AP);
     WiFi.softAP("LeafControl-Setup");
     WiFi.setSleep(false);
@@ -2900,6 +3101,10 @@ for (size_t i = 0; i < WEBAPP_ASSET_COUNT; i++) {
       server.on("/api/time", HTTP_GET, handleApiTime);
       server.on("/api/evscan", HTTP_POST, handleApiEvScan);
       server.on("/api/wifi_scan", HTTP_GET, handleWifiScan);
+      server.on("/api/wifi_nets", HTTP_GET, handleWifiNetsGet);
+      server.on("/api/wifi_nets/add", HTTP_POST, handleWifiNetsAdd);
+      server.on("/api/wifi_nets/update", HTTP_POST, handleWifiNetsUpdate);
+      server.on("/api/wifi_nets/remove", HTTP_POST, handleWifiNetsRemove);
       server.on("/api/developer/login", HTTP_POST, handleDeveloperLogin);
       server.on("/api/developer/canlog", HTTP_GET, handleCanLogStatus);
       server.on("/api/developer/canwatch", HTTP_GET, handleCanWatch);
