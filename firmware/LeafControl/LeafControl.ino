@@ -1,6 +1,6 @@
 #include <WiFi.h>
 #include <WebServer.h>
-#include <DNSServer.h>
+#include <AsyncUDP.h>
 #include <ESPmDNS.h>
 #include <NetBIOS.h>
 #include <Update.h>
@@ -30,8 +30,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.233"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: saved-network list, live apply; AP/mDNS rebound only on real change (leaf.local fix)"
+#define LEAF_FIRMWARE_VERSION "FR-2can.234"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: board answers leaf.local on its own AP too (per-interface DNS)"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -65,7 +65,6 @@ static void loopWatchdogTask(void* arg) {
   }
 }
 
-DNSServer dnsServer;
 bool captivePortalActive = false;
 // Channel the softAP was actually started on. ESP32 has one radio, so the AP
 // must share the STA channel or the driver hops between them and group
@@ -252,25 +251,33 @@ static void reconcileApChannel() {
   if (ok) noteApLive(getApSSID(), pass, want);
 }
 
-// The wildcard DNS on port 53 is a captive-portal helper: it exists so that a
-// phone attached to the board's own AP reaches the settings page. Answering it
-// while the board is on the house network is pure damage - every client that
-// asks this board (or that it can reach on :53) gets leaf.local = 192.168.4.1,
-// an address that does not exist outside the AP. Keep it on only while the STA
-// link is down.
+// The board answers DNS on port 53 itself instead of using Arduino's
+// DNSServer; the reasons are in the comment on apDnsHandle below.
+static AsyncUDP apDns;
+static bool apDnsActive = false;
+static unsigned long apDnsRetryMs = 0;
+static void apDnsStart();
+static void apDnsStop();
+
 static void syncCaptiveDns() {
-  bool apUp = (WiFi.getMode() & WIFI_AP) != 0;
-  bool staUp = (WiFi.status() == WL_CONNECTED);
-  bool want = apUp && !staUp;
+  const bool apUp = (WiFi.getMode() & WIFI_AP) != 0;
+  if (apUp && !apDnsActive && (long)(millis() - apDnsRetryMs) >= 0) {
+    apDnsStart();
+  } else if (!apUp && apDnsActive) {
+    apDnsStop();
+  }
+
+  // The HTTP captive-portal hints keep their old meaning: they only make sense
+  // while the board has no house connection and the AP is the only way in.
+  const bool staUp = (WiFi.status() == WL_CONNECTED);
+  const bool want = apUp && !staUp;
   if (want && !captivePortalActive) {
-    dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
-    dnsServer.start(53, "*", WiFi.softAPIP());
     captivePortalActive = true;
-    Serial.printf("Captive portal DNS active at %s\n", WiFi.softAPIP().toString().c_str());
+    Serial.printf("Captive portal helpers active at %s\n",
+                  WiFi.softAPIP().toString().c_str());
   } else if (!want && captivePortalActive) {
-    dnsServer.stop();
     captivePortalActive = false;
-    Serial.println("Captive portal DNS stopped (board is on the house network)");
+    Serial.println("Captive portal helpers stopped (board is on the house network)");
   }
 }
 
@@ -293,6 +300,153 @@ static void mdnsSafeHost(char* out, size_t len) {
   while (o > 0 && out[o - 1] == '-') o--;
   if (o == 0) { memcpy(out, "leaf", 4); o = 4; }
   out[o] = 0;
+}
+
+// --- the board's own DNS on port 53 ---------------------------------------
+
+// True if the wire-format question name equals the board's host name, with or
+// without the ".local" suffix. On the house network names that are not ours are
+// refused (RCODE 5) so the client retries the router's DNS instead of being
+// sent to an address that cannot serve it.
+static bool apDnsMatches(const uint8_t* q, size_t len) {
+  char want[64];
+  mdnsSafeHost(want, sizeof(want));   // e.g. "leaf"
+
+  char got[80];
+  size_t o = 0;
+  size_t i = 0;
+  while (i < len) {
+    const uint8_t l = q[i];
+    if (l == 0) break;
+    if ((l & 0xC0) != 0) return false;  // no compression in a question
+    i++;
+    if (i + l > len || l == 0 || l > 63) return false;
+    for (uint8_t k = 0; k < l; k++) {
+      char c = (char)q[i + k];
+      if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+      if (o < sizeof(got) - 2) got[o++] = c;
+    }
+    i += l;
+    if (o < sizeof(got) - 2) got[o++] = '.';
+  }
+  while (o > 0 && got[o - 1] == '.') o--;
+  got[o] = '\0';
+
+  const size_t wl = strlen(want);
+  if (o == wl && !memcmp(got, want, wl)) return true;               // "leaf"
+  if (o == wl + 6 && !memcmp(got, want, wl) &&
+      !memcmp(got + wl, ".local", 6)) return true;                  // "leaf.local"
+  return false;
+}
+
+// Name resolution on the board itself, on port 53.
+//
+// Arduino's DNSServer cannot do this job. It answers every client with one
+// fixed address (WiFi.softAPIP()) whatever interface the query came in on, so
+// it had to be switched off entirely while the board was on the house network,
+// or every LAN client asking it would get leaf.local = 192.168.4.1. That left a
+// phone joined directly to the board's access point with no way to resolve
+// leaf.local while the house link was up: it could only use the IP. Android
+// does not fall back to mDNS by itself (iOS does), so the name worked on an
+// iPhone and failed on an Android phone.
+//
+// The reply address is always the one the client dialled, so an AP client is
+// sent to the access point address and a house-network client to the LAN
+// address; both are interfaces the web server actually listens on.
+//
+// Which names are answered mirrors the HTTP redirect rule below, because the
+// two must agree or a browser gets a 404:
+//  - STA down: the board is the only DNS server the AP client will ever get
+//    from DHCP and there is no route to the internet anyway, so every name is
+//    answered with the board and handleNotFound redirects the foreign Host
+//    header to the UI. This is the classic captive-portal behaviour.
+//  - STA up: only the board's own name is answered. Other names are refused
+//    (RCODE 5) so the client falls back to the router's DNS instead of being
+//    sent to the board, which would not serve them.
+static void apDnsHandle(AsyncUDPPacket& packet) {
+  const size_t len = packet.length();
+  if (len < 17) return;
+  uint8_t* b = packet.data();
+  // plain query (QR=0, OPCode=0, not truncated) with exactly one question
+  if ((b[2] & 0x80) || (b[2] & 0x78) || (b[3] & 0x80)) return;
+  if (b[4] != 0 || b[5] != 1) return;
+
+  size_t i = 12;
+  while (i < len) {
+    const uint8_t l = b[i];
+    if (l == 0) { i++; break; }
+    if ((l & 0xC0) != 0 || i + l >= len) return;  // no compression in a question
+    i += (size_t)l + 1;
+  }
+  if (i + 4 > len) return;  // QTYPE/QCLASS truncated
+  const uint16_t qtype = (uint16_t)((b[i] << 8) | b[i + 1]);
+  const size_t qend = i + 4;
+
+  // Which address the client must be sent to: the one it dialled.
+  const IPAddress dst = packet.localIP();
+  const bool onAp = dst == WiFi.softAPIP();
+  const bool onLan = WiFi.status() == WL_CONNECTED && dst == WiFi.localIP();
+  if (!onAp && !onLan) return;  // queried at some other address: not ours
+
+  const bool ownName = apDnsMatches(b + 12, len - 12);
+  // On the access point this board is the client's only DNS server (DHCP hands
+  // out no other), so every name is answered with the board and the HTTP layer
+  // does the redirect. On the house network only our own name is ours; the rest
+  // is refused so the client retries the router's DNS instead.
+  const bool serve = onAp || ownName;
+
+  static uint8_t out[512];
+  if (qend + 16 > sizeof(out)) return;
+  memcpy(out, b, qend);
+  // QR=1, AA=1 (byte2 bit2), RD copied from the question (byte2 bit0)
+  out[2] = (uint8_t)(0x80 | 0x04 | (b[2] & 0x01));
+  out[3] = serve ? 0x00 : 0x05;                     // NoError / REFUSED
+  out[4] = b[4]; out[5] = b[5];
+  out[6] = 0; out[7] = 0;                           // answers filled below
+  out[8] = 0; out[9] = 0; out[10] = 0; out[11] = 0;
+  size_t n = qend;
+  if (serve && (qtype == 1 || qtype == 255)) {      // A / ANY
+    out[7] = 1;
+    out[n++] = 0xC0; out[n++] = 0x0C;                        // question name
+    out[n++] = 0x00; out[n++] = 0x01;                        // type A
+    out[n++] = 0x00; out[n++] = 0x01;                        // class IN
+    out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 30;  // TTL 30 s
+    out[n++] = 0x00; out[n++] = 0x04;                        // rdlength
+    out[n++] = dst[0]; out[n++] = dst[1]; out[n++] = dst[2]; out[n++] = dst[3];
+  }
+  // packet.write() sends the reply back out of the interface the query
+  // arrived on, so AP and LAN clients each get a usable address.
+  packet.write(out, n);
+}
+
+// Port 53 can be taken by the stack's own resolver hooks, so a start failure is
+// retried instead of lost until the next reboot.
+static bool apDnsListen() {
+  if (apDns.listen(53)) {
+    apDns.onPacket(apDnsHandle);
+    return true;
+  }
+  return false;
+}
+
+static void apDnsStart() {
+  if (apDnsListen()) {
+    apDnsActive = true;
+    apDnsRetryMs = 0;
+    Serial.printf("Board DNS on :53 (AP %s", WiFi.softAPIP().toString().c_str());
+    if (WiFi.status() == WL_CONNECTED)
+      Serial.printf(", LAN %s", WiFi.localIP().toString().c_str());
+    Serial.println(")");
+  } else {
+    // Retried from syncCaptiveDns() rather than lost until the next reboot.
+    apDnsRetryMs = millis() + 10000UL;
+    Serial.println("Board DNS: cannot bind :53, retrying in 10 s");
+  }
+}
+
+static void apDnsStop() {
+  apDns.close();
+  apDnsActive = false;
 }
 
 // Serve leaf.local over whichever interface is up. ESPmDNS answers on the AP
@@ -2791,10 +2945,9 @@ void manageWiFi() {
           ESP.restart();
         }
         Serial.println("WiFi: STA down for 5 min, restarting the radio");
-        if (captivePortalActive) {
-          dnsServer.stop();
-          captivePortalActive = false;
-        }
+        // The UDP pcb must not outlive the interface it is bound to.
+        if (apDnsActive) apDnsStop();
+        captivePortalActive = false;
         WiFi.disconnect(true, false);
         WiFi.mode(WIFI_OFF);
         delay(300);
@@ -3212,7 +3365,13 @@ for (size_t i = 0; i < WEBAPP_ASSET_COUNT; i++) {
           server.send(405, "application/json", "{\"error\":\"method_not_allowed\"}");
           return;
         }
-        if (captivePortalActive && server.method() == HTTP_GET) {
+        // Which interface this request arrived on. The board's own DNS answers
+        // every name with the AP address, so a browser on the access point can
+        // reach this handler with any Host header; it has to end up on the UI.
+        IPAddress iface = server.client().localIP();
+        bool fromAp = (iface == WiFi.softAPIP()) && (WiFi.getMode() & WIFI_AP) != 0;
+
+        if ((captivePortalActive || fromAp) && server.method() == HTTP_GET) {
           // Captive-portal detection probes get a bare 204. Redirecting them to
           // the UI used to make Android open its CaptivePortalLogin window,
           // which has a system swipe-to-refresh that page JS cannot disable
@@ -3231,7 +3390,9 @@ for (size_t i = 0; i < WEBAPP_ASSET_COUNT; i++) {
           String host = server.hostHeader();
           bool foreignHost = host.length() > 0 &&
                              host != WiFi.softAPIP().toString() &&
-                             host != "leaf.local";
+                             host != "leaf.local" &&
+                             host != String(getHostName()) &&
+                             host != String(getHostName()) + ".local";
           if (foreignHost) {
             // A browser typed a real domain: bring it to the UI (the page's own
             // PTR block applies there, unlike the system portal window)
@@ -3243,8 +3404,10 @@ for (size_t i = 0; i < WEBAPP_ASSET_COUNT; i++) {
         server.send(404, "text/plain", "Not found");
       });
       server.begin();
-      // Only while the STA link is down: a wildcard responder on the house
-      // network hands out 192.168.4.1 for every name, leaf.local included.
+      // From now on the board answers name lookups itself, per interface: the
+      // access point gets the AP address, the house network only the board's own
+      // name. The old DNSServer wildcard had to stay off whenever the STA was up
+      // because it handed out 192.168.4.1 for every name to anyone who asked.
       syncCaptiveDns();
   }
   serverApiSetCommandHandler(handleServerCommand);
@@ -3278,7 +3441,7 @@ void loop() {
     ESP.restart();
   }
   server.handleClient();
-  if (captivePortalActive) dnsServer.processNextRequest();
+  // No DNS polling: AsyncUDP delivers queries through its own callback.
   modemTick();
   simTrafficTick();
   if (wifiEnabled && WiFi.status() == WL_CONNECTED) {
