@@ -31,7 +31,7 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.238"
+#define LEAF_FIRMWARE_VERSION "FR-2can.239"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: board answers leaf.local on its own AP too (per-interface DNS)"
 #endif
 
@@ -1804,7 +1804,9 @@ void handleSettingsSave() {
     int simMb = server.arg("sim_limit_mb").toInt();
     if (setSimTrafficLimitMb(simMb) == ConfigStatus::OK) simTrafficRefresh();
   }
-  setModem7670Gps(server.hasArg("modem7670_gps"));
+  if (server.hasArg("modem7670_apn") || server.hasArg("modem7670_gps")) {
+    setModem7670Gps(server.hasArg("modem7670_gps"));
+  }
   setModemCallEnabled(server.hasArg("modem_call_enabled") ||
                       server.hasArg("modem_call_enable"));
   for (uint8_t i = 0; i < 5; i++) {
@@ -1839,15 +1841,8 @@ void handleSettingsSave() {
   if (server.hasArg("modem800_pass") && server.arg("modem800_pass").length() > 0) {
     setModem800Pass(server.arg("modem800_pass").c_str());
   }
-  String m7670Apn = server.arg("modem7670_apn");
-  m7670Apn.trim();
-  setModem7670Apn(m7670Apn.c_str());
-  String m7670User = server.arg("modem7670_user");
-  m7670User.trim();
-  if (m7670User.length() > 0) setModem7670User(m7670User.c_str());
-  if (server.hasArg("modem7670_pass") && server.arg("modem7670_pass").length() > 0) {
-    setModem7670Pass(server.arg("modem7670_pass").c_str());
-  }
+  // The A7670 block is not on the board's page: a form without these fields
+  // must leave them alone, not wipe what the server UI has set.
 
   // Tariff lives on the board so it survives a different browser/origin.
   if (server.hasArg("tariff_day") || server.hasArg("night_from")) {
