@@ -674,6 +674,32 @@ class ApiContractTests(unittest.TestCase):
         status, _, _ = self.request("GET", "/static/../app.py")
         self.assertEqual(status, 404)
 
+    def test_fw_prune_keeps_two_per_board(self):
+        """Old images must not pile up: newest two per board only."""
+        import tempfile, shutil
+        d = tempfile.mkdtemp()
+        fw = os.path.join(d, "fw")
+        os.makedirs(fw)
+        try:
+            for n in ("FR-2can.10.bin", "FR-2can.20.bin", "FR-2can.30.bin",
+                      "FR-2can.30_nui.bin", "FR-TCall.5.bin", "FR-TCall.9.bin",
+                      "readme.txt"):
+                open(os.path.join(fw, n), "w").close()
+            old_dir, old_cache = app.WEB_DIR, dict(app._fw_cache)
+            app.WEB_DIR = d
+            try:
+                self.assertEqual(app.fw_prune(keep=2), 2)  # 2can 10 and 20
+            finally:
+                app.WEB_DIR = old_dir
+                app._fw_cache.clear()
+                app._fw_cache.update(old_cache)
+            left = sorted(os.listdir(fw))
+            self.assertEqual(left, ["FR-2can.30.bin", "FR-2can.30_nui.bin",
+                                    "FR-TCall.5.bin", "FR-TCall.9.bin",
+                                    "readme.txt"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_config_schema_round_trip_and_legacy_view(self):
         """The board owns the settings list; the server only stores and forwards it."""
         t = app.now()

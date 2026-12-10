@@ -31,7 +31,7 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.239"
+#define LEAF_FIRMWARE_VERSION "FR-2can.240"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: board answers leaf.local on its own AP too (per-interface DNS)"
 #endif
 
@@ -1521,6 +1521,39 @@ void handleReplaySend() {
   char buf[96];
   snprintf(buf, sizeof(buf), "{\"ok\":true,\"sent\":%u,\"repeats\":%u,\"id\":\"0x%03lX\"}",
            (unsigned)sent, (unsigned)repeats, (unsigned long)id);
+  server.send(200, "application/json", buf);
+}
+
+// --- TEST: head-unit button press (0x683) ----------------------------------
+// From an external analysis: the AV screen reacts to steering-phone buttons as
+// CAR-CAN frames 0x683, press 04 2x 20 0D 88 FF FF FF and release
+// 04 4x 20 0D 08 FF FF FF, where x is a rolling counter nibble (1..7) that the
+// head unit uses to reject stale repeats. This is a manual probe for that
+// claim: it sends ONE press/release pair and reports what the bus accepted.
+// Not in the command whitelist on purpose - the frame is unverified, so it is
+// reachable only through this explicit developer action, never automatically.
+static uint8_t avnRollCounter = 0;
+
+static bool sendAvnButtonPair() {
+  avnRollCounter = avnRollCounter >= 7 ? 1 : avnRollCounter + 1;
+  uint8_t rc = avnRollCounter;
+  uint8_t press[8] = {0x04, (uint8_t)(0x20 | rc), 0x20, 0x0D, 0x88, 0xFF, 0xFF, 0xFF};
+  uint8_t release[8] = {0x04, (uint8_t)(0x40 | rc), 0x20, 0x0D, 0x08, 0xFF, 0xFF, 0xFF};
+  bool p = sendCANForced(0x683, press, 8);
+  delay(120);
+  bool r = sendCANForced(0x683, release, 8);
+  Serial.printf("[test] 0x683 pair rc=%u press=%d release=%d\n", (unsigned)rc, p, r);
+  return p && r;
+}
+
+void handleTestAvn() {
+  // The frame is unverified, so it stays behind the same developer gate as the
+  // replay tool: a random page or a spoofed POST cannot put it on the bus.
+  if (!requireDeveloperAuth()) return;
+  noteUserActivity();
+  char buf[96];
+  snprintf(buf, sizeof(buf), "{\"ok\":%s,\"counter\":%u}",
+           sendAvnButtonPair() ? "true" : "false", (unsigned)avnRollCounter);
   server.send(200, "application/json", buf);
 }
 
@@ -3135,6 +3168,8 @@ static void handleServerCommand(const char* name, const char* argsJson) {
     startSequence(CanSequence::HORN_LIGHTS, millis(), "server");
   } else if (!strcmp(name, "refresh")) {
     startSequence(CanSequence::REFRESH, millis(), "server");
+  } else if (!strcmp(name, "test_avn")) {
+    sendAvnButtonPair();  // manual probe only, never automatic
   } else if (!strcmp(name, "charge_start")) {
     startSequence(CanSequence::CHARGE_ON, millis(), "server");
   } else if (!strcmp(name, "charge_stop")) {
@@ -3352,6 +3387,7 @@ for (size_t i = 0; i < WEBAPP_ASSET_COUNT; i++) {
       server.on("/api/developer/replay/disarm", HTTP_POST, handleReplayDisarm);
       server.on("/api/developer/vin_probe", HTTP_POST, handleVinProbe);
       server.on("/api/vin_probe", HTTP_POST, handleVinProbePublic);
+      server.on("/api/test_avn", HTTP_POST, handleTestAvn);
       server.on("/api/link", HTTP_GET, handleLinkStatus);
   server.on("/api/modem_probe", HTTP_POST, handleModemProbeStart);
   server.on("/api/modem_probe", HTTP_GET, handleModemProbe);

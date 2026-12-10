@@ -1918,6 +1918,10 @@ async function boardTrips(){
     startSoc: (x.s0 >= 0 ? +x.s0 : null),
     endSoc: (x.s1 >= 0 ? +x.s1 : null),
     endReason: x.r || '',
+    // "cd"/"cw" are written by the board when the trip record carried BMS
+    // data: worst imbalance (mV) and the weak cell's number (report mode 1).
+    cellDelta: (x.cd != null && +x.cd >= 0 ? +x.cd : null),
+    cellWeak: (x.cw != null && +x.cw > 0 ? +x.cw : null),
     points: []
   })).filter(t => t.startMs > 0 && t.endMs >= t.startMs);
 }
@@ -2232,6 +2236,8 @@ async function refreshTripsScreen(){
     const kwh=(t.energyWh||0)/1000;
     const per100=(t.distKm>0.5)?(kwh/t.distKm*100):null;
     const per100Cell=per100!=null?'<span><span class="m-val">'+per100.toFixed(1)+'</span> кВт·ч/100</span>':'';
+    // Худший разбег ячеек за поездку — то, что показывает «cell_report» платы.
+    const cellCell=(t.cellDelta!=null)?'<span><span class="m-val">'+t.cellDelta+'</span> мВ</span>':'';
     const cost=costText(t);
     const costCell=cost?'<span><span class="m-val">'+cost+'</span> стоимость</span>':'';
     return '<div class="trip-item">'+
@@ -2239,7 +2245,7 @@ async function refreshTripsScreen(){
       '<div class="t-metrics"><span><span class="m-val">'+(t.distKm||0).toFixed(1)+'</span> км</span>'+
       spdCell+
       '<span><span class="m-val">'+kwh.toFixed(2)+'</span> кВт·ч</span>'+
-      per100Cell+costCell+'</div>'+
+      per100Cell+cellCell+costCell+'</div>'+
       '<div class="t-meta">'+(socStr?'<span>Заряд: '+socStr+'</span>':'')+routeLink+'</div>'+
       track+
       '</div>';

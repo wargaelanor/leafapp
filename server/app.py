@@ -253,6 +253,49 @@ def fw_latest_name(board: str):
     return result
 
 
+def fw_prune(keep: int = 2) -> int:
+    """Keep only the newest `keep` images per board; delete the rest.
+
+    Every release used to stay in web/fw forever: thirty files, sixty megabytes,
+    and an OTA list nobody could read. A board only ever downloads the latest,
+    and one older version is enough to downgrade deliberately, so everything
+    past the newest two per board is removed at startup. Returns the count of
+    deleted files. Never raises: a read-only mount must not stop the API.
+    """
+    fw_dir = os.path.join(WEB_DIR, "fw")
+    groups = {}
+    try:
+        names = os.listdir(fw_dir)
+    except OSError:
+        return 0
+    for name in names:
+        low = name.lower()
+        if not low.endswith(".bin"):
+            continue
+        m = re.match(r"^(?:fr-2can\.|t2can-)(\d+)(?:_nui)?\.bin$", low) if (
+            low.startswith("fr-2can.") or low.startswith("t2can-")) else None
+        board = "T2CAN" if m else None
+        if not board and (low.startswith("fr-tcall.") or low.startswith("tcall-")):
+            m = re.match(r"^(?:fr-tcall\.|tcall-)(\d+)(?:_nui)?\.bin$", low)
+            board = "TCALL" if m else None
+        if not board:
+            continue  # unknown name: never auto-delete
+        groups.setdefault(board, []).append((int(m.group(1)), name))
+    removed = 0
+    for board, items in groups.items():
+        items.sort(reverse=True)  # newest version first
+        for _, name in items[keep:]:
+            try:
+                os.remove(os.path.join(fw_dir, name))
+                removed += 1
+            except OSError:
+                break
+    if removed:
+        _fw_cache.clear()
+        print(f"fw_prune: removed {removed} old firmware images (keep {keep})", flush=True)
+    return removed
+
+
 def fw_sha256(path: str) -> str:
     """Image digest for the board: GSM downloads have no TLS, so integrity
     must be checked before flashing. Cached by (mtime, size)."""
@@ -4130,6 +4173,7 @@ class QuietHTTPServer(ThreadingHTTPServer):
 
 def main():
     init_db()
+    fw_prune()
     threading.Thread(target=scheduler_loop, daemon=True).start()
     threading.Thread(target=connectivity_log_loop, daemon=True).start()
     threading.Thread(target=samples_cleanup, daemon=True).start()
