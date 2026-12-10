@@ -31,7 +31,7 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.237"
+#define LEAF_FIRMWARE_VERSION "FR-2can.238"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: board answers leaf.local on its own AP too (per-interface DNS)"
 #endif
 
@@ -1790,7 +1790,10 @@ void handleSettingsSave() {
   int wsm = server.arg("wake_slow_min").toInt();
   if (wsm >= 1 && wsm <= 1440) setWakeSlowMinutes(wsm);
 
-  bool m800 = server.hasArg("modem_sim800");
+  // The checkbox used to be named after the SIM800 module, so saving the page
+  // with an A7670 selected switched the modem off. It is now a plain "modem"
+  // switch; the old name is still accepted from a cached page.
+  bool m800 = server.hasArg("modem_enable") || server.hasArg("modem_sim800");
   setModemEnable(m800);
   // Modem type is no longer forced to SIM800 here: the settings page's full
   // list can select A7670, and saving the older sections used to reset it.
@@ -1802,7 +1805,8 @@ void handleSettingsSave() {
     if (setSimTrafficLimitMb(simMb) == ConfigStatus::OK) simTrafficRefresh();
   }
   setModem7670Gps(server.hasArg("modem7670_gps"));
-  setModemCallEnabled(server.hasArg("modem_call_enable"));
+  setModemCallEnabled(server.hasArg("modem_call_enabled") ||
+                      server.hasArg("modem_call_enable"));
   for (uint8_t i = 0; i < 5; i++) {
     String key = "modem_call_num" + String(i + 1);
     String number = server.arg(key);

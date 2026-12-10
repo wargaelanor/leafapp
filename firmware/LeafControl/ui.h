@@ -153,6 +153,12 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
     server.sendContent(F(" · "));
     server.sendContent(String(WiFi.RSSI()));
     server.sendContent(F(" dBm"));
+    // The name (leaf.local) only resolves where mDNS works - Android browsers
+    // do not, which made the board look unreachable. The IP always works on the
+    // same Wi-Fi, so it is shown first and in full.
+    server.sendContent(F("<br>Страница платы: <b>http://"));
+    server.sendContent(WiFi.localIP().toString());
+    server.sendContent(F("</b> — открывается с телефона в этой же Wi-Fi"));
   } else {
     server.sendContent(F("Wi-Fi: нет подключения к сохранённой сети"));
   }
@@ -204,11 +210,11 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
   sendNonEmpty(server, htmlEscapeAttr(getHostName()));
   server.sendContent(F(
     "' placeholder='leaf' autocapitalize='off' autocorrect='off' spellcheck='false' autocomplete='off'>\n"
-    "<div class='hint'>Адрес: <b>http://"
+    "<div class='hint'>Короткое имя для сетей, где работает mDNS (iPhone, Mac, Windows): <b>http://"
   ));
   sendNonEmpty(server, htmlEscapeAttr(getHostName()));
   server.sendContent(F(
-    ".local</b>. Латиница, цифры и дефис; после смены имя обновляется само, без перезагрузки.</div>\n"
+    ".local</b>. В Android-браузере имя не открывается — там используйте адрес из строки состояния выше. Латиница, цифры и дефис; после смены имя обновляется само, без перезагрузки.</div>\n"
     "<button type='submit' class='btn btn-save'>Сохранить</button>\n"
     "<div class='remote-panel-title'>Сети, к которым подключаться</div>\n"
     "<div class='hint'>Плата перебирает их по порядку и держится за текущую, пока она доступна. Пароли не показываются, пустое поле пароля означает «не менять».</div>\n"
@@ -241,11 +247,12 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
     "<button type='submit' class='btn btn-save'>Сохранить</button>\n"
     "</div></details>\n"
     "<details class='section' data-section='modem'><summary>Мобильный модем</summary><div class='section-body'>\n"
-    "<label class='chk' style='margin-top:0'><input type='checkbox' id='modem_sim800' name='modem_sim800' value='1'"
+    "<label class='chk' style='margin-top:0'><input type='checkbox' id='modem_enable' name='modem_enable' value='1'"
   ));
-  if (getModemEnable() && getModemType() == 0) server.sendContent(F(" checked"));
+  if (getModemEnable()) server.sendContent(F(" checked"));
   server.sendContent(F(
-     ">SIM800 (2G, GPRS)</label>\n"
+     ">Сотовый модем (резервный интернет и звонки)</label>\n"
+    "<div class='hint'>Тип модема (SIM800 или A7670) выбирается ниже, в «Дополнительных настройках». Поля ниже — для SIM800.</div>\n"
     "<div id='m800box'>\n"
     "<label for='modem800_apn_preset'>Готовый APN оператора</label>\n"
     "<select id='modem800_apn_preset'>"
@@ -290,7 +297,7 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
      "h.value=s.value;});"
      "})();</script>\n"
      "<div class='call-settings'>\n"
-     "<label class='chk'><input type='checkbox' name='modem_call_enable' value='1'"
+     "<label class='chk'><input type='checkbox' name='modem_call_enabled' value='1'"
    ));
    if (getModemCallEnabled()) server.sendContent(F(" checked"));
    server.sendContent(F(
@@ -404,9 +411,9 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
     // The fixed sections above are the ones a phone on the AP needs for
     // recovery; this list is the complete set and stays in sync by itself.
     "<div class='settings-list' style='margin:18px 16px 0'>\n"
-    "<details class='section' data-section='allcfg'><summary>Все настройки платы</summary>\n"
+    "<details class='section' data-section='allcfg'><summary>Дополнительные настройки</summary>\n"
     "<div class='section-body'>\n"
-    "<div class='hint'>Полный список: его присылает сама плата. Каждое поле сохраняется отдельно и применяется сразу, без перезагрузки.</div>\n"
+    "<div class='hint'>Только то, чего нет в разделах выше. Нужно редко; каждое поле сохраняется отдельно и применяется сразу, без перезагрузки.</div>\n"
     "<div id='all-cfg'><div class='hint'>Загружаем…</div></div>\n"
     "</div></details></div>\n"
     "<div class='settings-list' style='margin:18px 16px 0'>\n"
@@ -438,7 +445,11 @@ void sendSettingsPage(WebServer& server, const char* saveResult) {
     "(function next(i){if(i>=jobs.length){btn.disabled=false;n.textContent='Сохранено '+ok+' из '+jobs.length+(err?' ('+err+')':'');setTimeout(render,1500);return}"
     "post(jobs[i][0],jobs[i][1],function(good){if(good)ok++;else err='плата отклонила '+jobs[i][0];next(i+1)})})(0)}"
     "function render(){fetch('/api/config',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){cfg=j;var sch=j.schema||[],gs=j.groups||[],vals=j.values||{};"
-    "if(!sch.length){box.innerHTML=\"<div class='hint'>Плата не прислала список настроек — нужна прошивка с таблицей настроек.</div>\";return}"
+    // The sections above already own most keys; showing them twice was noise.
+    // Wi-Fi is edited in its own list, not as raw ssid/password rows.
+    "var taken={};Array.prototype.forEach.call(document.querySelectorAll('form [name]'),function(el){taken[el.name]=1});"
+    "sch=sch.filter(function(it){return !taken[it.key]&&String(it.key).indexOf('wifi_')!==0});"
+    "if(!sch.length){box.innerHTML=\"<div class='hint'>Дополнительных настроек нет.</div>\";return}"
     "var html='';gs.forEach(function(t,gi){var rows=sch.filter(function(it){return (Number(it.group)||0)===gi});if(!rows.length)return;html+=\"<div class='remote-panel-title'>\"+esc(t)+'</div>'+rows.map(function(it){return field(it,vals[it.key])}).join('')});"
     "var other=sch.filter(function(it){return (Number(it.group)||0)>=gs.length});if(other.length)html+=\"<div class='remote-panel-title'>Прочее</div>\"+other.map(function(it){return field(it,vals[it.key])}).join('');"
     "html+=\"<button type='button' class='btn btn-save' id='ac-save'>Сохранить изменённое</button><div class='hint' id='ac-note'></div>\";box.innerHTML=html;"

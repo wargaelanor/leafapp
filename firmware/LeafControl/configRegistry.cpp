@@ -71,12 +71,6 @@ static bool wBase(const char* t) {
   serverApiSetBase(s.c_str());
   return true;
 }
-static void rLan(String& o) { cfgJson(o, serverApiLanBase()); }
-static bool wLan(const char* t) {
-  serverApiSetLan((!t || !*t || strcmp(t, "off") == 0) ? "" : t);
-  return true;
-}
-
 static void rHost(String& o) { cfgJson(o, getHostName()); }
 static bool wHost(const char* t) {
   if (!t || !*t) return true;
@@ -302,8 +296,9 @@ static const CfgItem kTable[] = {
    "0=Только плата (без интернета);1=Через сервер", 0, true, rRemote, wRemote},
   {"server_base", "base", CFG_STR, "Адрес сервера", "https://...", 0, 0, "", 0, true,
    rBase, wBase},
-  {"lan_base", "lan", CFG_STR, "Домашний адрес сервера (без TLS)",
-   "http://ip:port или off", 0, 0, "", 0, true, rLan, wLan},
+  // The plain-HTTP home path (serverApiLanBase) is an internal fallback for a
+  // server on the same network; it is not a user setting and was only confusing
+  // people, so it is no longer published or editable.
   {"host_name", "hostname", CFG_STR, "Имя платы в сети", "латиница, цифры, дефис",
    0, 0, "", 0, true, rHost, wHost},
   {"ui_lite", "lite", CFG_BOOL, "Лёгкая главная страница",
