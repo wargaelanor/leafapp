@@ -10,6 +10,7 @@
 #include <sys/time.h>
 #include "configuration.h"
 #include "wifiNets.h"
+#include "configRegistry.h"
 #include "cliParser.h"
 #include "canLeafZE1.h"
 #include "evCanLeaf.h"
@@ -30,7 +31,7 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.234"
+#define LEAF_FIRMWARE_VERSION "FR-2can.235"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: board answers leaf.local on its own AP too (per-interface DNS)"
 #endif
 
@@ -127,6 +128,11 @@ static bool mdnsUp = false;
 // board without a name until the next reboot. So a settings save must only
 // re-bind when the name actually changed, not on every save.
 static char mdnsNameLive[64] = {0};
+// Address the responder was started with. A reconnect to the same network with
+// the same address does not need a rebind; only a new interface/address does.
+// mdns_free() does not reliably release its sockets, so every needless rebind
+// was a chance to lose the name until the retry won.
+static uint32_t mdnsStaIp = 0;
 // Last mDNS start attempt (used for the retry backoff in manageWiFi).
 static unsigned long mdnsRetryMs = 0;
 // Milliseconds since the STA link went down (0 while connected). Reported as
@@ -477,6 +483,7 @@ static void startMdnsServices() {
   MDNS.addService("http", "tcp", 80);
   MDNS.addServiceTxt("http", "tcp", "path", "/");
   mdnsUp = true;
+  mdnsStaIp = (uint32_t)WiFi.localIP();
   strncpy(mdnsNameLive, host, sizeof(mdnsNameLive) - 1);
   mdnsNameLive[sizeof(mdnsNameLive) - 1] = '\0';
   Serial.printf("mDNS service started: %s.local (%s)\n", host,
@@ -494,6 +501,7 @@ static void stopMdnsServices() {
   MDNS.end();
   NBNS.end();
   mdnsUp = false;
+  mdnsStaIp = 0;
   mdnsNameLive[0] = '\0';   // nothing is announced any more
 }
 
@@ -2947,6 +2955,7 @@ void manageWiFi() {
         Serial.println("WiFi: STA down for 5 min, restarting the radio");
         // The UDP pcb must not outlive the interface it is bound to.
         if (apDnsActive) apDnsStop();
+        if (mdnsUp) stopMdnsServices();
         captivePortalActive = false;
         WiFi.disconnect(true, false);
         WiFi.mode(WIFI_OFF);
@@ -2990,11 +2999,15 @@ void manageWiFi() {
       Serial.println("NTP: time sync started");
     }
 
-    // Rebind mDNS so the freshly connected STA interface is included too.
-    // If the rebind fails, startMdnsServices() records the attempt and
-    // manageWiFi() retries instead of leaving the board unreachable by name.
-    if (mdnsUp) stopMdnsServices();
-    startMdnsServices();
+    // Rebind only when the responder has no address or the address changed.
+    // A working responder must not be torn down on every association: each
+    // end+begin is a chance for mdns_init() to fail with the sockets still
+    // held, which is exactly how leaf.local "worked, then stopped working"
+    // over the course of a day.
+    if (!mdnsUp || (uint32_t)WiFi.localIP() != mdnsStaIp) {
+      if (mdnsUp) stopMdnsServices();
+      startMdnsServices();
+    }
     // The AP is up on channel 1 from before the association. Put it on the
     // house channel now, otherwise the single radio hops and mDNS multicast
     // (leaf.local from a phone) never reaches the board.
@@ -3442,6 +3455,13 @@ void loop() {
   }
   server.handleClient();
   // No DNS polling: AsyncUDP delivers queries through its own callback.
+  // Settings changed by the server arrive in the network task, which never
+  // touches the radio itself; it only flags the change and the radio is
+  // re-applied here, in the same task that owns it.
+  if (cfgRadioPending()) {
+    cfgRadioClear();
+    applyNetworkSettingsNow();
+  }
   modemTick();
   simTrafficTick();
   if (wifiEnabled && WiFi.status() == WL_CONNECTED) {

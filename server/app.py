@@ -337,6 +337,41 @@ def db():
         conn.close()
 
 
+# --- derived-history cache -------------------------------------------------
+# movement_windows()/reconstructed_charge_rows() are pure functions of the
+# samples table. Recomputing them per request made /api/charges exceed the HTTP
+# timeout; the cache is small (a few dozen time windows) and refreshed on use.
+_HIST_CACHE = {}
+_HIST_LOCK = threading.Lock()
+_JSON1 = None
+
+
+def _hist_cached(name, key, ttl, build):
+    stamp = now()
+    with _HIST_LOCK:
+        hit = _HIST_CACHE.get((name, key))
+        if hit is not None and stamp - hit[0] < ttl:
+            return hit[1]
+    value = build()
+    with _HIST_LOCK:
+        if len(_HIST_CACHE) > 64:
+            _HIST_CACHE.clear()
+        _HIST_CACHE[(name, key)] = (stamp, value)
+    return value
+
+
+def _json1_ok(c):
+    """SQLite JSON1 is built in since 3.38; fall back to Python parsing if not."""
+    global _JSON1
+    if _JSON1 is None:
+        try:
+            c.execute("SELECT json_extract('{\"a\":1}', '$.a')").fetchone()
+            _JSON1 = True
+        except sqlite3.OperationalError:
+            _JSON1 = False
+    return _JSON1
+
+
 @contextmanager
 def read_db():
     """Read connection for WAL-safe queries; never serialize behind write lock.
@@ -597,36 +632,64 @@ def charge_runs_from_samples(points):
 
 def reconstructed_charge_rows(c, device_id, since=0, until=None):
     until = until if until is not None else now() + 300
-    # Newest first: when the sample table is capped we must keep recent history,
-    # not the oldest 300k rows.
-    rows = c.execute(
-        "SELECT ts,payload FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
-        " ORDER BY ts DESC LIMIT 300000",
-        (device_id, since, until),
-    ).fetchall()
-    rows.reverse()
-    points = []
-    for r in rows:
-        try:
-            p = json.loads(r["payload"])
-            kw = float(p.get("pack_kw"))
-            spd = float(p.get("spd"))
-        except (ValueError, TypeError, AttributeError):
-            continue
-        if spd > 1.0:
-            continue
-        try:
-            soc = float(p.get("soc"))
-        except (ValueError, TypeError):
-            soc = None
-        if soc is not None and soc < 0:
-            soc = None
-        if kw <= -0.25:
-            points.append((r["ts"], kw, soc))
-        elif soc is not None:
-            points.append((r["ts"], None, soc))
-    return charge_runs_from_samples(points)
+    key = (int(device_id), int(since))
 
+    def build():
+        if _json1_ok(c):
+            # Only stationary samples can be a charge, and SQLite can extract
+            # the three numbers without Python touching the payload at all.
+            rows = c.execute(
+                "SELECT ts, CAST(json_extract(payload,'$.pack_kw') AS REAL) kw,"
+                " CAST(json_extract(payload,'$.soc') AS REAL) soc"
+                " FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
+                " AND CAST(json_extract(payload,'$.spd') AS REAL) <= 1.0"
+                " ORDER BY ts LIMIT 300000",
+                (device_id, since, until),
+            ).fetchall()
+            points = []
+            for r in rows:
+                kw = r["kw"]
+                soc = r["soc"]
+                if kw is None:
+                    continue
+                if soc is not None and soc < 0:
+                    soc = None
+                if kw <= -0.25:
+                    points.append((r["ts"], kw, soc))
+                elif soc is not None:
+                    points.append((r["ts"], None, soc))
+            return charge_runs_from_samples(points)
+
+        # Old SQLite without JSON1: parse payloads the slow way.
+        rows = c.execute(
+            "SELECT ts,payload FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
+            " ORDER BY ts DESC LIMIT 300000",
+            (device_id, since, until),
+        ).fetchall()
+        rows.reverse()
+        points = []
+        for r in rows:
+            try:
+                p = json.loads(r["payload"])
+                kw = float(p.get("pack_kw"))
+                spd = float(p.get("spd"))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if spd > 1.0:
+                continue
+            try:
+                soc = float(p.get("soc"))
+            except (ValueError, TypeError):
+                soc = None
+            if soc is not None and soc < 0:
+                soc = None
+            if kw <= -0.25:
+                points.append((r["ts"], kw, soc))
+            elif soc is not None:
+                points.append((r["ts"], None, soc))
+        return charge_runs_from_samples(points)
+
+    return _hist_cached("charge", key, 120, build)
 
 # A phone trip can keep recording while the car is parked, swallowing a real
 # short drive that followed a long stop. Use the speed samples to trim such a
@@ -637,33 +700,62 @@ TRIP_GAP_S = 600
 def movement_windows(c, device_id, since=0, until=None):
     """Returns [(start, end), ...] of drives seen in the speed samples."""
     until = until if until is not None else now() + 300
-    rows = c.execute(
-        "SELECT ts,payload FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
-        " ORDER BY ts DESC LIMIT 300000",
-        (device_id, since, until),
-    ).fetchall()
-    rows.reverse()
-    out = []
-    cur = None
-    for r in rows:
-        try:
-            spd = float(json.loads(r["payload"]).get("spd") or 0)
-        except (ValueError, TypeError, AttributeError):
-            continue
-        if spd > 1.0:
-            if cur is None or r["ts"] - cur[1] > TRIP_GAP_S:
-                if cur:
-                    out.append(cur)
-                cur = [r["ts"], r["ts"]]
-            else:
-                cur[1] = r["ts"]
-        elif cur is not None and r["ts"] - cur[1] > TRIP_GAP_S:
-            out.append(cur)
-            cur = None
-    if cur:
-        out.append(cur)
-    return out
+    key = (int(device_id), int(since))
 
+    def build():
+        if _json1_ok(c):
+            # A window is just a run of moving samples closer than TRIP_GAP_S;
+            # stationary samples only matter for that gap, so the grouping is
+            # the same and the payload strings never reach Python.
+            rows = c.execute(
+                "SELECT ts FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
+                " AND CAST(json_extract(payload,'$.spd') AS REAL) > 1.0"
+                " ORDER BY ts LIMIT 300000",
+                (device_id, since, until),
+            ).fetchall()
+            out = []
+            cur = None
+            for r in rows:
+                ts = r["ts"]
+                if cur is None:
+                    cur = [ts, ts]
+                elif ts - cur[1] > TRIP_GAP_S:
+                    out.append(cur)
+                    cur = [ts, ts]
+                else:
+                    cur[1] = ts
+            if cur:
+                out.append(cur)
+            return out
+
+        rows = c.execute(
+            "SELECT ts,payload FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
+            " ORDER BY ts DESC LIMIT 300000",
+            (device_id, since, until),
+        ).fetchall()
+        rows.reverse()
+        out = []
+        cur = None
+        for r in rows:
+            try:
+                spd = float(json.loads(r["payload"]).get("spd") or 0)
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if spd > 1.0:
+                if cur is None or r["ts"] - cur[1] > TRIP_GAP_S:
+                    if cur:
+                        out.append(cur)
+                    cur = [r["ts"], r["ts"]]
+                else:
+                    cur[1] = r["ts"]
+            elif cur is not None and r["ts"] - cur[1] > TRIP_GAP_S:
+                out.append(cur)
+                cur = None
+        if cur:
+            out.append(cur)
+        return out
+
+    return _hist_cached("move", key, 120, build)
 
 def trim_trips_with_samples(c, rows, device_id, since=0, until=None):
     """A recorded trip must not outlive the last movement by minutes.
@@ -1037,8 +1129,11 @@ class Api(BaseHTTPRequestHandler):
     # HTTP/1.0 paid a fresh TCP handshake (and a thread) per request. Every
     # response sets Content-Length, so persistent connections are safe.
     # timeout bounds slow-loris readers once the socket stays open.
+    # History requests do one full sample scan on a cold cache; 30 s used to
+    # cut them off and the phone showed an empty history. Two minutes covers
+    # the worst cold request without letting a silent client hold a thread.
     protocol_version = "HTTP/1.1"
-    timeout = 30
+    timeout = 120
 
     # ---------- infra
 
@@ -2537,9 +2632,15 @@ class Api(BaseHTTPRequestHandler):
                     item = dict(r)
                     item["ts"] = int(r["ended_at"] or r["started_at"])
                     cycle_rows.append(item)
+            # SOH changes slowly, but it is attached to every telemetry sample.
+            # Returning all of them was 700 KB of JSON per stats call; keep the
+            # last value of each day instead.
             soh_rows = c.execute(
-                "SELECT ts, payload FROM samples WHERE device_id=? AND ts>=? "
-                "AND payload LIKE '%\"soh\"%' ORDER BY ts",
+                "SELECT ts, CAST(json_extract(payload,'$.soh') AS REAL) v "
+                "FROM samples WHERE device_id=? AND ts>=? "
+                "AND json_type(payload,'$.soh') IN ('integer','real')"
+                " AND CAST(json_extract(payload,'$.soh') AS REAL) > 0"
+                " ORDER BY ts",
                 (d["id"], since),
             ).fetchall()
             # Монотонные счётчики платы: разница первого и последнего значения
@@ -2583,15 +2684,17 @@ class Api(BaseHTTPRequestHandler):
         consumption = (km / kwh) if kwh > 0 else 0
         ambient_by_day = {r["d"]: round(float(r["amb"]), 1) for r in ambient_days}
 
+        # Last SOH reading per day: a smooth curve, not one point per sample.
         soh = []
         for r in soh_rows:
-            try:
-                p = json.loads(r["payload"])
-            except Exception:
+            v = r["v"]
+            if v is None or v <= 0:
                 continue
-            v = p.get("soh")
-            if isinstance(v, (int, float)) and v > 0:
-                soh.append({"ts": r["ts"], "soh": round(float(v), 2)})
+            point = {"ts": r["ts"], "soh": round(float(v), 2)}
+            if soh and point["ts"] // 86400 == soh[-1]["ts"] // 86400:
+                soh[-1] = point
+            else:
+                soh.append(point)
 
         try:
             distance_km = max(0.0, float(odo_last["v"]) - float(odo_first["v"])) \
@@ -2811,9 +2914,37 @@ class Api(BaseHTTPRequestHandler):
         d = self.owned_device(u, q.get("device", "0")) or self.pwa_pick_device(u)
         if not d:
             return self.err(404, "device not found")
-        cfg = json.loads(d["config_json"]) if d["config_json"] else {}
-        self.json(200, {"config": cfg, "ts": d["config_ts"] or 0, "login": d["login"],
-                        "fw": d["fw"], "serial": d["serial"]})
+        payload = json.loads(d["config_json"]) if d["config_json"] else {}
+        # New boards describe themselves: the payload is schema + values, and the
+        # admin page builds its form from that. The legacy client (the Android
+        # screen) still expects one flat object under "config" with the old key
+        # names, so both views are returned: the table on the board is the only
+        # place that knows the aliases, nothing is hard-coded here.
+        schema = payload.get("schema")
+        values = payload.get("values")
+        if isinstance(values, dict):
+            # JSON booleans, while the legacy keys the Android screen reads are
+            # integers (cfg.optInt("locking") == 1). Sending true there silently
+            # turned every switch off in the app, so the flat view coerces them.
+            def legacy(v):
+                if v is True:
+                    return 1
+                if v is False:
+                    return 0
+                return v
+
+            flat = {k: legacy(v) for k, v in values.items()}
+            for item in schema or []:
+                for alias in (item.get("aliases") or "").split("|"):
+                    if alias:
+                        flat[alias] = legacy(values.get(item.get("key")))
+            cfg = flat
+        else:
+            # Old board: it still sends a flat list of a few fields.
+            cfg = {k: v for k, v in payload.items() if k not in ("schema", "groups")}
+        self.json(200, {"config": cfg, "ts": d["config_ts"] or 0,
+                        "login": d["login"], "fw": d["fw"], "serial": d["serial"],
+                        "schema": schema or [], "groups": payload.get("groups") or []})
 
     def device_config(self):
         dev = self.device()
@@ -2821,9 +2952,26 @@ class Api(BaseHTTPRequestHandler):
             return self.err(401, "bad device token")
         data = self.body()
         with db_lock, db() as c:
+            # A board sends the schema once per boot and values-only afterwards.
+            # Overwriting the row with a values-only push used to wipe the schema,
+            # and the admin page then could not render a single setting.
+            row = c.execute("SELECT config_json FROM devices WHERE id=?", (dev["id"],)).fetchone()
+            stored = {}
+            if row and row["config_json"]:
+                try:
+                    stored = json.loads(row["config_json"])
+                except (TypeError, ValueError):
+                    stored = {}
+            if not data.get("schema") and isinstance(stored.get("schema"), list) and stored["schema"]:
+                data["schema"] = stored["schema"]
+                if not data.get("groups"):
+                    data["groups"] = stored.get("groups") or []
             c.execute("UPDATE devices SET config_json=?, config_ts=? WHERE id=?",
                       (json.dumps(data, ensure_ascii=False), now(), dev["id"]))
-        self.json(200, {"ok": True})
+        # Tell a board from before the settings table to send its schema; it
+        # resends until it sees a stored one.
+        has_schema = bool(data.get("schema"))
+        self.json(200, {"ok": True, "need_schema": not has_schema})
 
     def post_config(self):
         u = self.require_user()

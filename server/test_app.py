@@ -674,6 +674,63 @@ class ApiContractTests(unittest.TestCase):
         status, _, _ = self.request("GET", "/static/../app.py")
         self.assertEqual(status, 404)
 
+    def test_config_schema_round_trip_and_legacy_view(self):
+        """The board owns the settings list; the server only stores and forwards it."""
+        t = app.now()
+        with app.db_lock, app.db() as c:
+            c.execute("INSERT INTO users(username,pass_hash,role,created_at) VALUES(?,?,?,?)",
+                      ("config-owner", app.hash_password("test-password"), "owner", t))
+            uid = c.execute("SELECT id FROM users WHERE username='config-owner'").fetchone()[0]
+            c.execute("INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                      ("config-cookie", uid, t, t + 600))
+            dev = c.execute("INSERT INTO devices(serial,login,device_token,owner_id,status,created_at) VALUES(?,?,?,?,?,?)",
+                            ("config-board", "config-board", "config-token", uid, "active", t)).lastrowid
+        auth = {"Cookie": "leaf_session=config-cookie"}
+        dev_auth = {"Authorization": "Bearer config-token"}
+        schema = [
+            {"key": "remote_mode", "type": "enum", "label": "Режим", "hint": "",
+             "options": "0=Плата;1=Сервер", "group": 0, "secret": False, "aliases": "mode"},
+            {"key": "sleep_enable", "type": "bool", "label": "Сон", "hint": "",
+             "group": 1, "secret": False, "aliases": "sleep"},
+            {"key": "ap_password", "type": "password", "label": "Пароль AP", "hint": "",
+             "group": 0, "secret": True},
+        ]
+        values = {"remote_mode": 1, "sleep_enable": True, "ap_password": True}
+
+        # First push carries the schema.
+        status, pushed, _ = self.request("POST", "/api/device/config", {
+            "schema": schema, "groups": ["Связь", "Питание"], "values": values}, dev_auth)
+        self.assertEqual(status, 200)
+        self.assertFalse(pushed["need_schema"])
+
+        # A values-only push must not wipe the stored schema.
+        status, pushed, _ = self.request("POST", "/api/device/config", {
+            "values": {"remote_mode": 0, "sleep_enable": False, "ap_password": False}}, dev_auth)
+        self.assertEqual(status, 200)
+        self.assertFalse(pushed["need_schema"])
+
+        status, cfg, _ = self.request("GET", "/api/config", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(cfg["schema"]), 3)
+        self.assertEqual(cfg["groups"], ["Связь", "Питание"])
+        # Canonical keys plus the legacy aliases older clients still read.
+        self.assertEqual(cfg["config"]["remote_mode"], 0)
+        self.assertEqual(cfg["config"]["mode"], 0)
+        # Booleans are coerced to 0/1 for the Android screen.
+        self.assertEqual(cfg["config"]["sleep"], 0)
+        # A secret is reported only as "a value is stored", never its text.
+        self.assertIn(cfg["config"]["ap_password"], (True, 1, False, 0))
+
+        # Saving a setting queues a set_config command for the board.
+        status, res, _ = self.request("POST", "/api/config",
+                                      {"device": dev, "key": "sleep_enable", "value": 1}, auth)
+        self.assertEqual(status, 200)
+        with app.db_lock, app.db() as c:
+            cmd = c.execute("SELECT name,args FROM commands WHERE device_id=? ORDER BY id DESC",
+                            (dev,)).fetchone()
+        self.assertEqual(cmd["name"], "set_config")
+        self.assertEqual(json.loads(cmd["args"])["key"], "sleep_enable")
+
 
 if __name__ == "__main__":
     unittest.main()

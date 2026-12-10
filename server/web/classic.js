@@ -1002,20 +1002,6 @@
     loadConfig();
   }
 
-  const TOGGLES = [
-    ['locking', 'Блокировка кнопок', 'запрет команд, если выключено'],
-    ['sleep', 'Глубокий сон', 'усыплять плату при простое'],
-    ['uds', 'Расширенная диагностика', 'UDS-запросы VCM/BCM/ABS/TMI'],
-    ['uds_tpms', 'TPMS', 'если установлен модуль давления'],
-    ['modem', 'Модем', 'SIM800 / A7670'],
-  ];
-  const NUMBERS = [
-    ['charge_limit', 'Лимит заряда, %', '0 = выключено, 70–95'],
-    ['sleep_after', 'Сон при бездействии через, ч', 'пока машина активна, плата не спит'],
-    ['wake_fast', 'После этого — пробуждение каждые, мин', 'пока простой меньше 7 дней'],
-    ['wake_slow', 'После 7 дней простоя — пробуждение каждые, мин', ''],
-  ];
-
   async function loadConfig() {
     const fields = $('#cfg-fields');
     if (!fields) return;
@@ -1047,67 +1033,67 @@
         </summary>
         <div style="margin-top:12px">${body}</div>
       </details>`;
-    const numField = (k, t, h) => `
-      <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:10px">${t}
-        <input data-num="${k}" type="number" value="${cfg[k] !== undefined ? cfg[k] : ''}" style="${inputStyle}">
-        ${h ? `<span style="font-size:11px">${h}</span>` : ''}
-      </label>`;
-    const boolRow = (k, t, h) => `
-      <label style="display:flex;align-items:center;gap:10px;padding:8px 0">
-        <input data-bool="${k}" type="checkbox" ${cfg[k] ? 'checked' : ''} style="width:18px;height:18px">
-        <span style="font-size:14px">${t}${h ? `<span style="display:block;font-size:11px;color:var(--muted)">${h}</span>` : ''}</span>
-      </label>`;
-    const textField = (k, t, ph, value, type) => `
-      <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:10px">${t}
-        <input data-text="${k}" type="${type || 'text'}" value="${String(value === undefined || value === null ? '' : value).replace(/"/g, '&quot;')}" placeholder="${ph || ''}" style="${inputStyle}">
-      </label>`;
-    const selectField = (k, t, options, value, hint) => `
-      <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:10px">${t}
-        <select data-sel="${k}" style="${inputStyle}">
-          ${options.map(([v, l]) => `<option value="${v}" ${String(value) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}
-        </select>
-        ${hint ? `<span style="font-size:11px">${hint}</span>` : ''}
-      </label>`;
 
-    fields.innerHTML =
-      card('Режим работы', 'Как плата связана с интернетом и сервером.',
-        `<label style="display:flex;align-items:flex-start;gap:10px;padding:8px 0">
-           <input type="radio" name="cfgmode" value="1" ${cfg.remote_mode === 1 ? 'checked' : ''} style="width:18px;height:18px;margin-top:2px">
-           <span style="font-size:14px">Сервер — всегда на связи
-             <span style="display:block;font-size:11px;color:var(--muted)">данные и команды идут через сервер, звонки работают</span></span>
-         </label>
-         <label style="display:flex;align-items:flex-start;gap:10px;padding:8px 0">
-           <input type="radio" name="cfgmode" value="0" ${cfg.remote_mode === 0 ? 'checked' : ''} style="width:18px;height:18px;margin-top:2px">
-           <span style="font-size:14px">Без подключения — только плата
-             <span style="display:block;font-size:11px;color:var(--muted)">локальная страница и приём звонков, в интернет не выходит</span></span>
-         </label>`, true) +
-      card('Зарядка', 'Остановка заряда по проценту с приборки.',
-        numField('charge_limit', 'Лимит заряда, %', '0 — выключено, обычно 70–95')) +
-      card('Сон и пробуждение', 'Плата засыпает, когда машина долго стоит, и периодически просыпается на связь.',
-        boolRow('sleep', 'Глубокий сон', '') +
-        numField('sleep_after', 'Сон при бездействии через, ч', 'пока машина активна, плата не спит') +
-        numField('wake_fast', 'После этого — пробуждение каждые, мин', 'пока простой меньше 7 дней') +
-        numField('wake_slow', 'После 7 дней простоя — пробуждение каждые, мин', '')) +
-      card('Интернет через SIM', 'Резервный канал, когда Wi-Fi нет. Нужен APN оператора.',
-        boolRow('modem', 'Модем SIM800', 'интернет и приём звонков') +
-        textField('apn', 'APN (точка доступа)', 'internet.beeline.ru', cfg.apn) +
-        textField('apn_user', 'Логин APN', 'обычно не нужен', cfg.apn_user) +
-        textField('apn_pass', 'Пароль APN', 'не менять', '', 'password') +
-        numField('sim_limit_mb', 'Лимит трафика SIM, МБ/мес', '0 — без лимита, 2048 = 2 ГБ') +
-        '<div style="font-size:11px;color:var(--muted)">пароль не отображается; пустое поле — не менять</div>') +
-      card('Плата в сети', 'Имя, под которым плата видна в домашней сети.',
-        textField('host_name', 'Имя в сети (DHCP/mDNS)', 'leaf', cfg.host_name || 'leaf') +
-        '<div style="font-size:11px;color:var(--muted)">применится после перезагрузки платы</div>') +
-      card('Дополнительно', 'Редко нужные функции.',
-        boolRow('locking', 'Блокировка кнопок', 'запрет команд, если выключено') +
-        boolRow('uds', 'Расширенная диагностика', 'UDS-запросы VCM/BCM/ABS/TMI') +
-        boolRow('uds_tpms', 'TPMS', 'если установлен модуль давления') +
-        selectField('cell_report', 'Ячейки батареи в поездке',
-          [[0, 'Только дельта (max−min, мВ)'], [1, 'Мин/макс + номер слабой ячейки']],
-          cfg.cell_report !== undefined ? cfg.cell_report : 0,
-          'номер слабой ячейки — для диагностики ВВБ; опрос ячеек чуть дороже по трафику'));
+    // Everything below is rendered from the board's own description of its
+    // settings (schema + groups). This page used to carry a hand-written form
+    // with 16 keys that mostly did not match the board, so most settings could
+    // not be changed from the server at all. Now a setting added on the board
+    // appears here by itself: the server only stores the schema it was sent.
+    const esc = v => String(v === undefined || v === null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
 
-    $('#cfg-name').value = meta.login ? '' : '';
+    const fieldHtml = (it) => {
+      const k = esc(it.key);
+      const v = cfg[it.key];
+      const label = esc(it.label || it.key);
+      const hint = it.hint
+        ? `<span style="display:block;font-size:11px;color:var(--muted)">${esc(it.hint)}</span>` : '';
+      const wrap = (inner) => `<label style="display:block;font-size:12px;color:var(--muted);margin-bottom:10px">${label}${inner}${hint}</label>`;
+      if (it.type === 'bool') {
+        const on = (v === true || v === 1 || v === '1');
+        return `<label style="display:flex;align-items:flex-start;gap:10px;padding:8px 0">
+          <input data-bool="${k}" type="checkbox" ${on ? 'checked' : ''} style="width:18px;height:18px;margin-top:2px">
+          <span style="font-size:14px">${label}${hint}</span>
+        </label>`;
+      }
+      if (it.type === 'enum') {
+        const opts = String(it.options || '').split(';').filter(Boolean).map(pair => {
+          const i = pair.indexOf('=');
+          return i < 0 ? [pair, pair] : [pair.slice(0, i), pair.slice(i + 1)];
+        });
+        return wrap(`<select data-enum="${k}" style="${inputStyle}">
+          ${opts.map(([ov, ol]) => `<option value="${esc(ov)}" ${String(v) === String(ov) ? 'selected' : ''}>${esc(ol)}</option>`).join('')}
+        </select>`);
+      }
+      if (it.type === 'int' || it.type === 'number') {
+        return wrap(`<input data-num="${k}" type="number"${it.min !== undefined ? ` min="${it.min}"` : ''}${it.max !== undefined ? ` max="${it.max}"` : ''} value="${esc(v)}" style="${inputStyle}">`);
+      }
+      if (it.type === 'password') {
+        // The board never sends a stored password back. Empty means "leave it".
+        return wrap(`<input data-text="${k}" type="password" value="" placeholder="${v ? 'сохранён — пустое поле не меняет' : 'не задан'}" style="${inputStyle}">`);
+      }
+      return wrap(`<input data-text="${k}" type="text" value="${esc(v)}" style="${inputStyle}">`);
+    };
+
+    const schema = Array.isArray(meta.schema) ? meta.schema : [];
+    if (!schema.length) {
+      fields.innerHTML = card('Настройки платы', '',
+        '<div style="font-size:13px">Плата ещё не прислала список своих настроек. ' +
+        'Он появится после обновления прошивки платы и следующей связи с сервером.</div>', true);
+    } else {
+      const groups = (Array.isArray(meta.groups) && meta.groups.length) ? meta.groups : ['Настройки платы'];
+      let html = '';
+      groups.forEach((title, gi) => {
+        const rows = schema.filter(it => (Number(it.group) || 0) === gi);
+        if (rows.length) html += card(esc(title), '', rows.map(fieldHtml).join(''));
+      });
+      const other = schema.filter(it => (Number(it.group) || 0) >= groups.length);
+      if (other.length) html += card('Прочее', '', other.map(fieldHtml).join(''));
+      fields.innerHTML = html;
+    }
+
+    $('#cfg-name').value = '';
     try {
       const st = await api('/api/status');
       if (st && st.device_name) $('#cfg-name').value = st.device_name;
@@ -1115,24 +1101,47 @@
 
     $('#cfg-save').onclick = async () => {
       const hint = $('#cfg-hint');
-      hint.textContent = 'Отправляю…';
+      // Send only what actually changed. Posting all 45 settings on every save
+      // queued 45 commands and rewrote NVS for nothing; the board's save path
+      // skips unchanged values anyway, so nothing is lost by being precise.
       const jobs = [];
+      const changed = (k, v) => {
+        const old = cfg[k];
+        if (old === undefined || old === null) return true;
+        if (typeof v === 'number') return Number(old) !== v;
+        return String(old) !== String(v);
+      };
       $$('#cfg-fields [data-num]').forEach(el => {
-        if (el.value !== '') jobs.push([el.dataset.num, Number(el.value)]);
+        if (el.value === '') return;
+        const v = Number(el.value);
+        if (changed(el.dataset.num, v)) jobs.push([el.dataset.num, v]);
       });
-      $$('#cfg-fields [data-bool]').forEach(el => jobs.push([el.dataset.bool, el.checked ? 1 : 0]));
-      $$('#cfg-fields [data-sel]').forEach(el => jobs.push([el.dataset.sel, Number(el.value)]));
+      $$('#cfg-fields [data-bool]').forEach(el => {
+        const v = el.checked ? 1 : 0;
+        if (changed(el.dataset.bool, v)) jobs.push([el.dataset.bool, v]);
+      });
+      $$('#cfg-fields [data-enum]').forEach(el => {
+        const v = Number(el.value);
+        if (changed(el.dataset.enum, v)) jobs.push([el.dataset.enum, v]);
+      });
       $$('#cfg-fields [data-text]').forEach(el => {
-        if (el.value) jobs.push([el.dataset.text, el.value]);
+        // Empty text is "leave unchanged", which is what makes a secret field
+        // safe to submit untouched.
+        if (el.value === '' || el.value === null) return;
+        if (changed(el.dataset.text, el.value)) jobs.push([el.dataset.text, el.value]);
       });
-      const modeEl = document.querySelector('#cfg-fields input[name=cfgmode]:checked');
-      if (modeEl) jobs.unshift(['remote_mode', Number(modeEl.value)]);
-      let ok = 0;
-      for (const [key, value] of jobs) {
-        try { await api('/api/config', { key, value }); ok++; } catch {}
+      if (!jobs.length) {
+        hint.textContent = 'Изменений нет.';
+        return;
       }
-      hint.textContent = 'Отправлено параметров: ' + ok + '. Плата применит их в течение ' + 10 + ' с.';
-      setTimeout(loadConfig, 5000);
+      hint.textContent = 'Отправляю параметров: ' + jobs.length + '…';
+      let ok = 0, lastErr = '';
+      for (const [key, value] of jobs) {
+        try { await api('/api/config', { key, value }); ok++; } catch (e) { lastErr = e.message || ''; }
+      }
+      hint.textContent = 'Отправлено параметров: ' + ok + ' из ' + jobs.length +
+        (lastErr ? ' (' + lastErr + ')' : '') + '. Плата применит их в течение 10 с.';
+      setTimeout(loadConfig, 8000);
     };
 
     $('#cfg-rename').onclick = async () => {

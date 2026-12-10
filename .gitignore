@@ -19,6 +19,9 @@ Thumbs.db
 __pycache__/
 *.pyc
 
+# graphify knowledge graph artifacts (rebuild with: graphify update .)
+graphify-out/
+
 deploy/leafstack/.env.local
 deploy/leafstack/.env
 .env

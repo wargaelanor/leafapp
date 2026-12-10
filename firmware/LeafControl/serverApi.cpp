@@ -25,6 +25,7 @@
 #include <mbedtls/sha256.h>
 #include "configuration.h"
 #include "wifiNets.h"
+#include "configRegistry.h"
 #include "serverCa.h"
 
 // Глобальные значения, которые ведёт основной скетч.
@@ -897,200 +898,71 @@ static bool sendState() {
 
 // ---------------------------------------------------------------- settings
 
+static bool cfgSchemaSent = false;
+
+// The board describes its own settings: the first push after a boot carries the
+// full schema (what each setting is), later pushes carry only values. The server
+// stores the payload verbatim, so the admin page can render every setting on
+// the board without the server knowing any key names - this function used to be
+// a hand-maintained list of 22 fields that never matched what the board had
+// (~45), and everything missing here was invisible and uneditable on the server.
 static void sendConfig() {
-  char body[760];
-  snprintf(body, sizeof(body),
-           "{\"remote_mode\":%d,\"charge_limit\":%d,\"cell_report\":%d,\"locking\":%d,\"sleep\":%d,\"sleep_after\":%d,"
-           "\"wake_fast\":%d,\"wake_slow\":%d,\"uds\":%d,\"uds_tpms\":%d,"
-           "\"modem\":%d,\"apn\":\"%s\",\"apn_user\":\"%s\",\"vehicle_profile\":%d,"
-           "\"tariff_day\":%.2f,\"tariff_night\":%.2f,\"night_from\":%u,\"night_to\":%u,"
-           "\"ssid\":\"%s\",\"ssid2\":\"%s\",\"ssid3\":\"%s\",\"pass_set\":[%d,%d,%d]}",
-           (int)getRemoteTransport(),
-           getChargeLimitPct(), getCellReportMode(), getLockingEnabled() ? 1 : 0, getSleepEnabled() ? 1 : 0,
-           getSleepAfterHours(), getWakeFastMinutes(), getWakeSlowMinutes(),
-           getUdsEnabled() ? 1 : 0, getUdsTpmsEnabled() ? 1 : 0,
-           getModemEnable() ? 1 : 0, getModem800Apn(), getModem800User(), getVehicleProfile(),
-           tripLogTariffDay(), tripLogTariffNight(), tripLogNightFrom(), tripLogNightTo(),
-           getWifiSSID(), getWifiSSID2(), getWifiSSID3(),
-           (int)(strlen(getWifiPassword()) > 0),
-           (int)(strlen(getWifiPassword2()) > 0),
-           (int)(strlen(getWifiPassword3()) > 0));
+  String body;
+  body.reserve(cfgSchemaSent ? 1500 : 7000);
+  body += '{';
+  if (!cfgSchemaSent) {
+    cfgSchemaJson(body);
+    body += ',';
+    cfgGroupsJson(body);
+    body += ',';
+  }
+  cfgValuesJson(body);
+  body += "}";
+
   String resp;
-  postJson("/api/device/config", body, resp);
+  if (!postJson("/api/device/config", body.c_str(), resp)) return;
+  // A server without a stored schema (cleared DB, new device row) asks for one;
+  // until the schema is acknowledged every push repeats it.
+  if (strstr(resp.c_str(), "\"need_schema\":true")) cfgSchemaSent = false;
+  else cfgSchemaSent = true;
 }
 
 static void applyConfig(const char* argsJson) {
   char key[24] = {0};
   if (!jsonString(argsJson, "\"key\"", key, sizeof(key))) return;
 
-  // Число после "value": работает и для 8.0, и для "8.0" (строка в кавычках).
-  auto valueDouble = [&]() -> double {
-    const char* vp = strstr(argsJson, "\"value\"");
-    if (!vp) return NAN;
-    vp = strchr(vp, ':');
-    if (!vp) return NAN;
-    vp++;
-    while (*vp == ' ' || *vp == '"') vp++;
-    return atof(vp);
-  };
-
+  // The value token after "value": either a quoted string (unescaped here) or a
+  // bare number/bool/word up to the next , or }.
   const char* vp = strstr(argsJson, "\"value\"");
   if (!vp) return;
   vp = strchr(vp, ':');
   if (!vp) return;
   vp++;
-  while (*vp == ' ') vp++;
-  int ival = atoi(vp);
-  bool bval = (ival != 0) || (strncmp(vp, "true", 4) == 0);
+  while (*vp == ' ' || *vp == '\t') vp++;
+  char text[160];
+  size_t o = 0;
+  if (*vp == '"') {
+    vp++;
+    while (*vp && *vp != '"' && o + 1 < sizeof(text)) {
+      if (*vp == '\\' && vp[1]) vp++;  // keep the escaped character as-is
+      text[o++] = *vp++;
+    }
+  } else {
+    while (*vp && *vp != ',' && *vp != '}' && o + 1 < sizeof(text)) text[o++] = *vp++;
+  }
+  text[o] = '\0';
 
-  // Строковые настройки: значение приходит в кавычках ("host_name", "apn").
-  {
-    char sval[48];
-    if (jsonString(argsJson, "\"value\"", sval, sizeof(sval)) && sval[0]) {
-      if (!strcmp(key, "host_name")) {
-        setHostName(sval);
-        configDirty = true;
-        Serial.printf("[srv] config host_name = %s\n", sval);
-        return;
-      }
-      if (!strcmp(key, "apn")) {
-        setModem800Apn(sval);
-        configDirty = true;
-        Serial.printf("[srv] config apn = %s\n", sval);
-        return;
-      }
-      // Домашний plain-адрес сервера: "" выключает обход TLS, "http://ip:port"
-      // включает. Хранится в NVS ("lan") и применяется сразу, без перезагрузки.
-      if (!strcmp(key, "lan_base")) {
-        snprintf(cfgLan, sizeof(cfgLan), "%s", strcmp(sval, "off") ? sval : "");
-        if (prefsReady) prefs.putString("lan", cfgLan);
-        lanFails = 0;
-        lanPauseUntil = 0;
-        Serial.printf("[srv] config lan_base = %s\n", cfgLan[0] ? cfgLan : "(off)");
-        return;
-      }
-      if (!strcmp(key, "apn_user")) {
-        setModem800User(sval);
-        configDirty = true;
-        Serial.printf("[srv] config apn_user = %s\n", sval);
-        return;
-      }
-      if (!strcmp(key, "apn_pass")) {
-        setModem800Pass(sval);
-        configDirty = true;
-        Serial.println("[srv] config apn_pass updated");
-        return;
-      }
-      // Wi-Fi сети (1..3): SSID задаётся строкой, пароль — только вместе с ним.
-      // Пишутся в сохранённый список, а не в три старых ключа: wifiNetsSave()
-      // сам зеркалит первые три записи в conf_ssid*, так что sendConfig() ниже
-      // отправляет на сервер актуальные сети.
-      if (!strcmp(key, "ssid")) {
-        if (!wifiNetsSetSsid(0, sval) || !wifiNetsSave()) {
-          Serial.println("[srv] config ssid rejected (duplicate or storage)");
-          return;
-        }
-        configDirty = true;
-        Serial.printf("[srv] config ssid = %s\n", sval);
-        return;
-      }
-      if (!strcmp(key, "ssid2")) {
-        if (!wifiNetsSetSsid(1, sval) || !wifiNetsSave()) {
-          Serial.println("[srv] config ssid2 rejected (duplicate or storage)");
-          return;
-        }
-        configDirty = true;
-        Serial.printf("[srv] config ssid2 = %s\n", sval);
-        return;
-      }
-      if (!strcmp(key, "ssid3")) {
-        if (!wifiNetsSetSsid(2, sval) || !wifiNetsSave()) {
-          Serial.println("[srv] config ssid3 rejected (duplicate or storage)");
-          return;
-        }
-        configDirty = true;
-        Serial.printf("[srv] config ssid3 = %s\n", sval);
-        return;
-      }
-      if (!strcmp(key, "password")) {
-        if (!wifiNetsSetPass(0, sval) || !wifiNetsSave()) {
-          Serial.println("[srv] config password rejected (no such network)");
-          return;
-        }
-        configDirty = true;
-        Serial.println("[srv] config password updated");
-        return;
-      }
-      if (!strcmp(key, "password2")) {
-        if (!wifiNetsSetPass(1, sval) || !wifiNetsSave()) {
-          Serial.println("[srv] config password2 rejected (no such network)");
-          return;
-        }
-        configDirty = true;
-        Serial.println("[srv] config password2 updated");
-        return;
-      }
-      if (!strcmp(key, "password3")) {
-        if (!wifiNetsSetPass(2, sval) || !wifiNetsSave()) {
-          Serial.println("[srv] config password3 rejected (no such network)");
-          return;
-        }
-        configDirty = true;
-        Serial.println("[srv] config password3 updated");
-        return;
-      }
-    }
-  }
-
-  if (!strcmp(key, "remote_mode")) {
-    RemoteTransport mode = bval ? RemoteTransport::SERVER : RemoteTransport::LOCAL;
-    setRemoteTransport(mode);
-    setUiLite(mode == RemoteTransport::SERVER);
-  }
-  else if (!strcmp(key, "charge_limit")) setChargeLimitPct(ival);
-  else if (!strcmp(key, "cell_report")) {
-    if (setCellReportMode(ival) != ConfigStatus::OK) {
-      Serial.printf("[srv] cell_report %d rejected\n", ival);
-      return;
-    }
-  }
-  else if (!strcmp(key, "locking")) setLockingEnabled(bval);
-  else if (!strcmp(key, "sleep")) setSleepEnabled(bval);
-  else if (!strcmp(key, "sleep_after")) setSleepAfterHours(ival);
-  else if (!strcmp(key, "wake_fast")) setWakeFastMinutes(ival);
-  else if (!strcmp(key, "wake_slow")) setWakeSlowMinutes(ival);
-  else if (!strcmp(key, "uds")) setUdsEnabled(bval);
-  else if (!strcmp(key, "uds_tpms")) setUdsTpmsEnabled(bval);
-  else if (!strcmp(key, "vehicle_profile")) setVehicleProfile(ival);
-  else if (!strcmp(key, "tz_offset")) setTzOffset(ival);
-  else if (!strcmp(key, "modem")) setModemEnable(bval);
-  else if (!strcmp(key, "sim_limit_mb")) {
-    if (setSimTrafficLimitMb(ival) != ConfigStatus::OK) {
-      Serial.printf("[srv] sim_limit_mb %d rejected\n", ival);
-      return;
-    }
-    simTrafficRefresh();
-  }
-  else if (!strcmp(key, "tariff_day") || !strcmp(key, "tariff_night") ||
-           !strcmp(key, "night_from") || !strcmp(key, "night_to")) {
-    // Тариф приходит с сервера (сохранённый в приложении) — применяем и
-    // запоминаем в NVS, чтобы поездки считались в рублях.
-    double d = valueDouble();
-    if (isnan(d)) return;
-    double day = tripLogTariffDay(), night = tripLogTariffNight();
-    uint8_t from = tripLogNightFrom(), to = tripLogNightTo();
-    if (!strcmp(key, "tariff_day")) day = d;
-    else if (!strcmp(key, "tariff_night")) night = d;
-    else if (!strcmp(key, "night_from")) from = (uint8_t)d;
-    else to = (uint8_t)d;
-    tripLogSetTariff(day, night, from, to);
-  }
-  else {
+  int idx = cfgIndexOf(key);
+  if (idx < 0) {
     Serial.printf("[srv] unknown config key: %s\n", key);
     return;
   }
-  Serial.printf("[srv] config %s = %d\n", key, ival);
-  configDirty = true;
+  if (!cfgApply(idx, text)) {
+    Serial.printf("[srv] config %s rejected (range or storage)\n", key);
+    return;
+  }
+  configDirty = true;  // echo the new values back so the server UI refreshes
+  Serial.printf("[srv] config %s applied\n", key);
 }
 
 // ---------------------------------------------------------------- мост команд
