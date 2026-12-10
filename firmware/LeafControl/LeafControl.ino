@@ -31,7 +31,7 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.236"
+#define LEAF_FIRMWARE_VERSION "FR-2can.237"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: board answers leaf.local on its own AP too (per-interface DNS)"
 #endif
 
@@ -1792,7 +1792,8 @@ void handleSettingsSave() {
 
   bool m800 = server.hasArg("modem_sim800");
   setModemEnable(m800);
-  setModemType(0);
+  // Modem type is no longer forced to SIM800 here: the settings page's full
+  // list can select A7670, and saving the older sections used to reset it.
   int pwr = server.arg("modem_pwrkey").toInt();
   if (pwr >= 0 && pwr <= 48) setModemPwrKey(pwr);
   // 0 = без лимита, иначе 1..10240 МБ в месяц.
@@ -2123,7 +2124,7 @@ static bool jsonFloat(const String& body, const char* key, float& out) {
 
 void handleApiConfigGet() {
   String out;
-  out.reserve(900);
+  out.reserve(9000);
   out += "{\"fw\":\""; out += LEAF_FIRMWARE_VERSION;
   out += "\",\"board\":\""; out += BOARD_NAME;
   out += "\",\"server_base\":\""; out += serverApiBase();
@@ -2165,6 +2166,15 @@ void handleApiConfigGet() {
   out += ",\"sim_limit_mb\":"; out += String(getSimTrafficLimitMb());
   out += ",\"sim_month_mb\":"; out += String(simTrafficInfo().monthMb, 2);
   out += ",\"sim_blocked\":"; out += simTrafficBlocked() ? "true" : "false";
+  // The board's own description of every setting, so the settings page can
+  // render the same list the server shows instead of a second hand-written
+  // form that always lagged behind. Keys above stay for older clients.
+  out += ',';
+  cfgSchemaJson(out);
+  out += ',';
+  cfgGroupsJson(out);
+  out += ',';
+  cfgValuesJson(out);
   out += "}";
   // the endpoint still returns 200. An odd quote count means malformed —
   // answer with a small valid object instead of poisoning the app.
@@ -2190,6 +2200,15 @@ void handleApiConfigSave() {
   }
   String body = server.arg("plain");
   Serial.println("### Settings saved via app JSON API ###");
+
+  // One setting at a time from the settings page:
+  // {"key":"ap_ssid","value":"Leaf"}. This is the same dispatcher the server
+  // uses, so a single table decides what every key means on both paths.
+  if (jsonHas(body, "key") && jsonHas(body, "value")) {
+    serverApiApplyConfig(body.c_str());
+    server.send(200, "application/json", "{\"ok\":true,\"rebooting\":false}");
+    return;
+  }
   bool noReboot = false;
   jsonBool(body, "no_reboot", noReboot);  // optional: apply without restarting
 
