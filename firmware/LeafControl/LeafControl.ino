@@ -31,7 +31,7 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.240"
+#define LEAF_FIRMWARE_VERSION "FR-2can.241"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: board answers leaf.local on its own AP too (per-interface DNS)"
 #endif
 
@@ -1534,16 +1534,23 @@ void handleReplaySend() {
 // reachable only through this explicit developer action, never automatically.
 static uint8_t avnRollCounter = 0;
 
+// SimppeliTCU's proven DISMISS_NAG sequence (verified on a ZE1): press, press
+// again, release - 100/50 ms apart - with the byte-1 high nibble counting 1..7
+// and incremented before every frame. A single press/release used to be the
+// best guess; this mirrors the firmware that actually worked on the car.
 static bool sendAvnButtonPair() {
-  avnRollCounter = avnRollCounter >= 7 ? 1 : avnRollCounter + 1;
-  uint8_t rc = avnRollCounter;
-  uint8_t press[8] = {0x04, (uint8_t)(0x20 | rc), 0x20, 0x0D, 0x88, 0xFF, 0xFF, 0xFF};
-  uint8_t release[8] = {0x04, (uint8_t)(0x40 | rc), 0x20, 0x0D, 0x08, 0xFF, 0xFF, 0xFF};
-  bool p = sendCANForced(0x683, press, 8);
-  delay(120);
-  bool r = sendCANForced(0x683, release, 8);
-  Serial.printf("[test] 0x683 pair rc=%u press=%d release=%d\n", (unsigned)rc, p, r);
-  return p && r;
+  bool ok = true;
+  for (uint8_t i = 0; i < 3; i++) {
+    avnRollCounter = avnRollCounter >= 7 ? 1 : avnRollCounter + 1;
+    uint8_t rc = avnRollCounter;
+    uint8_t data[8] = {0x04, (uint8_t)((i == 2 ? 0x40 : 0x20) | rc), 0x20, 0x0D,
+                       (uint8_t)(i == 2 ? 0x08 : 0x88), 0xFF, 0xFF, 0xFF};
+    ok = sendCANForced(0x683, data, 8) && ok;
+    if (i < 2) delay(i == 0 ? 100 : 50);
+  }
+  Serial.printf("[test] 0x683 press/press/release, rc ended at %u, ok=%d\n",
+                (unsigned)avnRollCounter, ok);
+  return ok;
 }
 
 void handleTestAvn() {
