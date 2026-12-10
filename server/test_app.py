@@ -483,18 +483,28 @@ class ApiContractTests(unittest.TestCase):
                 ("fwurl-board", "fwurl-board", "fwurl-token", uid, "active", t, t),
             ).lastrowid
         auth = {"Cookie": "leaf_session=fwurl-cookie"}
-        # A third-party host must be rejected outright.
-        status, _, _ = self.request("POST", "/api/admin/firmware/update", {
-            "device": did, "file": "FR-2can.215.bin",
-            "url": "http://evil.example.com/f.bin"}, auth)
-        self.assertEqual(status, 400)
-        # A private LAN address of our own server is accepted.
-        if os.path.isfile(os.path.join(app.WEB_DIR, "fw", "FR-2can.215.bin")):
+        # Use a file created just for this test: the fw folder is pruned to the
+        # two newest images, so no shipped file may be hard-coded here.
+        fwp = os.path.join(app.WEB_DIR, "fw")
+        os.makedirs(fwp, exist_ok=True)
+        fname = "FR-2can.99999.bin"
+        fpath = os.path.join(fwp, fname)
+        with open(fpath, "wb") as f:
+            f.write(b"\xe9\x01\x00")
+        try:
+            # A third-party host must be rejected outright.
+            status, _, _ = self.request("POST", "/api/admin/firmware/update", {
+                "device": did, "file": fname,
+                "url": "http://evil.example.com/f.bin"}, auth)
+            self.assertEqual(status, 400)
+            # A private LAN address of our own server is accepted.
             status, res, _ = self.request("POST", "/api/admin/firmware/update", {
-                "device": did, "file": "FR-2can.215.bin",
+                "device": did, "file": fname,
                 "url": "http://192.168.1.90:8090/api/device/fw/download?board=T2CAN"}, auth)
             self.assertEqual(status, 200)
             self.assertTrue(res["url"].startswith("http://192.168.1.90:8090"))
+        finally:
+            os.remove(fpath)
 
     def test_trip_cell_diagnostics_reach_the_list(self):
         t = app.now()
