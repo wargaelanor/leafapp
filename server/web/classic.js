@@ -1067,7 +1067,9 @@
         </select>`);
       }
       if (it.type === 'int' || it.type === 'number') {
-        return wrap(`<input data-num="${k}" type="number"${it.min !== undefined ? ` min="${it.min}"` : ''}${it.max !== undefined ? ` max="${it.max}"` : ''} value="${esc(v)}" style="${inputStyle}">`);
+        const attrs = (it.min !== undefined ? ` min="${it.min}"` : '') +
+          (it.max !== undefined ? ` max="${it.max}"` : '');
+        return wrap(`<input data-num="${k}" type="number"${attrs} step="${it.step || (it.type === 'number' ? 'any' : '1')}" value="${esc(v)}" style="${inputStyle}">`);
       }
       if (it.type === 'password') {
         // The board never sends a stored password back. Empty means "leave it".

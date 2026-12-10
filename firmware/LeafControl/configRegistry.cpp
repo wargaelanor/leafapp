@@ -487,11 +487,15 @@ void cfgSchemaJson(String& out) {
     cfgJson(out, it.label);
     out += ",\"hint\":";
     cfgJson(out, it.hint);
-    if (it.type == CFG_INT || it.type == CFG_DOUBLE) {
+    // Bounds are only sent when the row really has them: the tariff rows are
+    // free numbers (0..0 in the table), and a browser handed max="0" shows the
+    // input invalid and clamps the spinner, so the tariff looked uneditable.
+    if ((it.type == CFG_INT || it.type == CFG_DOUBLE) && it.max > it.min) {
       out += ",\"min\":";
       cfgNum(out, it.min);
       out += ",\"max\":";
       cfgNum(out, it.max);
+      if (it.type == CFG_DOUBLE) out += ",\"step\":\"0.01\"";
     }
     if (it.type == CFG_ENUM && it.options && *it.options) {
       out += ",\"options\":";
