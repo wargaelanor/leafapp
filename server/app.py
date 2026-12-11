@@ -40,6 +40,11 @@ SESSION_DAYS = 30
 # as offline, so keep enough grace for one normal ping plus jitter.
 ONLINE_WINDOW_S = 90
 
+# 0x421 selector position published by the board ("sel"): the server page needs
+# the same letters the board page shows, and the UDS answer is not part of the
+# synced state.
+GEAR_TEXT = {1: "P", 2: "R", 3: "N", 4: "D", 7: "Eco"}
+
 # Публичный адрес этого сервера (для ссылок на прошивки и APK).
 SERVER_BASE = os.environ.get("LEAF_SERVER_BASE", "https://leaf.wargaelanor.keenetic.link")
 
@@ -2443,6 +2448,19 @@ class Api(BaseHTTPRequestHandler):
         if not d:
             return self.err(404, "no devices")
         st = json.loads(d["state_json"]) if d["state_json"] else {}
+        # The tariff lives on the server for a server-served page: without it
+        # the history could never show roubles, only a dash.
+        with read_db() as c:
+            tariff_cfg = self.settings_all(c)
+        try:
+            tariff = {
+                "day": float(tariff_cfg.get("tariff_day") or 0),
+                "night": float(tariff_cfg.get("tariff_night") or 0),
+                "from": int(float(tariff_cfg.get("night_from") or 0)),
+                "to": int(float(tariff_cfg.get("night_to") or 7)),
+            }
+        except (TypeError, ValueError):
+            tariff = {"day": 0.0, "night": 0.0, "from": 0, "to": 7}
         soc = st.get("soc", -1)
         charging = bool(st.get("charging"))
         online_now = (now() - (d["last_seen"] or 0)) < ONLINE_WINDOW_S
@@ -2458,6 +2476,11 @@ class Api(BaseHTTPRequestHandler):
             "amb": st.get("amb", -99),
             "btemp": st.get("batt", -99),
             "cdelta": st.get("cdelta", -1),
+            "cmin": st.get("cmin", -1),
+            "cmax": st.get("cmax", -1),
+            "cavg": st.get("cavg", -1),
+            "cweak": st.get("cweak", -1),
+            "cage": st.get("cage", 0),
             "charging": charging,
             "charger": "charging" if charging else "",
             "hvac": bool(st.get("hvac")),
@@ -2480,15 +2503,15 @@ class Api(BaseHTTPRequestHandler):
             "sel": st.get("sel", -1),
             "tpms": st.get("tpms"),
             "odo": st.get("odo", 0),
-            "vin": "",
+            "vin": st.get("vin", "") or "",
             "on": 0,
             "seq": False,
             "fage": d["bus_age_s"] if d["bus_age_s"] is not None else -1,
             "epoch": d["state_ts"] or 0,
-            "tariff_day": None,
-            "tariff_night": None,
-            "night_from": None,
-            "night_to": None,
+            "tariff_day": tariff["day"],
+            "tariff_night": tariff["night"],
+            "night_from": tariff["from"],
+            "night_to": tariff["to"],
             "gps": None,
             "device": d["login"],
             "device_id": d["id"],
@@ -2496,7 +2519,9 @@ class Api(BaseHTTPRequestHandler):
         }
         if st.get("v12") is not None or st.get("doors") is not None:
             payload["uds"] = {
-                "gear": "",
+                # The board publishes the 0x421 selector position as "sel";
+                # that is the reliable gear source on the server side.
+                "gear": GEAR_TEXT.get(st.get("sel"), ""),
                 "v12": st.get("v12"),
                 "i12": None,
                 "plug": bool(charging),

@@ -274,12 +274,23 @@ void handleOdometerMessage(const uint8_t* data, uint8_t len) {
 static char vinBuffer[18] = {0};
 static uint8_t vinLength = 0;
 static uint8_t vinNextFrame = 1;
+// Positive-reply prefix length: `61 81` for the Nissan local identifier,
+// `62 F1 90` for UDS ReadDataByIdentifier. Everything after it is VIN.
+static uint8_t vinDataOffset = 4;
 static bool vinPending = false;
 static unsigned long lastVinRequestMs = 0;
 static uint32_t vinRequestCount = 0;
 static uint32_t vinResponseCount = 0;
 static uint8_t vinInvalidCount = 0;
 static bool vinDisabled = false;
+// Not every ECU answers the same VIN request. The LBC answers the Nissan local
+// identifier 21 81 on this car; the OBD-II functional request 09 02 is the
+// fallback. Only whitelisted frames are sent, so there is no third variant.
+enum class VinStep : uint8_t { LOCAL_2181, OBD_0902, DONE };
+static VinStep vinStep = VinStep::LOCAL_2181;
+static uint8_t vinStepAttempts = 0;
+static uint32_t vinStepResponses = 0;
+static bool vinObdTried = false;
 // Optional read-only VIN probe over standard OBD-II mode 09 PID 02. The LBC on
 // this car answers the UDS request (02 21 81 on 0x797) with 17 blanks, so the
 // VCM through the OBD-II functional address is the only remaining source.
@@ -506,13 +517,37 @@ void handleBmsResponse(const uint8_t* data, uint8_t len) {
     }
 }
 
+// Move to the next VIN source. Called when an address stays silent or answers
+// with blanks, so "no VIN" only happens after every known request was tried.
+static void vinAdvanceStep(const char* why) {
+    vinBuffer[0] = '\0';
+    vinLength = 0;
+    vinPending = false;
+    lastVinRequestMs = 0;
+    vinStepAttempts = 0;
+    vinStepResponses = vinResponseCount;
+    switch (vinStep) {
+        case VinStep::LOCAL_2181: vinStep = VinStep::OBD_0902; break;
+        default: vinStep = VinStep::DONE; vinDisabled = true; break;
+    }
+    Serial.printf("VIN: %s, next source %d\n", why, (int)vinStep);
+}
+
 void handleVinResponse(const uint8_t* data, uint8_t len) {
     if (!vinPending || len < 2) return;
     vinResponseCount++;
-    if ((data[0] & 0xF0) == 0x10 && len >= 5 && data[2] == 0x61 && data[3] == 0x81) {
+    vinStepResponses = vinResponseCount;
+    if ((data[0] & 0xF0) == 0x10 && len >= 5) {
+        // First frame: work out which request this answers, then keep the VIN
+        // bytes that fit after the positive-reply prefix.
+        uint8_t offset = 0;
+        if (len >= 6 && data[2] == 0x61 && data[3] == 0x81) offset = 4;
+        else if (len >= 7 && data[2] == 0x62 && data[3] == 0xF1 && data[4] == 0x90) offset = 5;
+        if (!offset) return;
+        vinDataOffset = offset;
         vinLength = 0;
         vinNextFrame = 1;
-        for (uint8_t i = 4; i < len && vinLength < 17; i++) vinBuffer[vinLength++] = (char)data[i];
+        for (uint8_t i = offset; i < len && vinLength < 17; i++) vinBuffer[vinLength++] = (char)data[i];
         const uint8_t flowControl[8] = {0x30, 0x00, 0x00, 0, 0, 0, 0, 0};
         sendCAN(0x797, flowControl, sizeof(flowControl));
     } else if ((data[0] & 0xF0) == 0x20 && (data[0] & 0x0F) == (vinNextFrame & 0x0F)) {
@@ -532,19 +567,13 @@ void handleVinResponse(const uint8_t* data, uint8_t len) {
             }
             if (valid) {
                 handleVin(vinBuffer);
+                vinStep = VinStep::DONE;
+                vinDisabled = true;
             } else {
-                vinBuffer[0] = '\0';
-                vinLength = 0;
-                lastVinRequestMs = 0;
-                // The car answers with blanks/spaces instead of a VIN. Retrying
-                // without a cooldown flooded 0x797 and stole time from the BMS
-                // polls, so give up after a few honest attempts.
-                if (++vinInvalidCount >= 3) {
-                    vinDisabled = true;
-                    Serial.println("VIN: car returns no usable VIN, polling disabled");
-                } else {
-                    lastVinRequestMs = millis() - 25000;
-                }
+                // The car answers with blanks/spaces instead of a VIN. Try the
+                // next request instead of flooding the same address.
+                vinInvalidCount++;
+                vinAdvanceStep("reply contained no usable VIN");
             }
         }
     }
@@ -992,15 +1021,45 @@ void manageVinQuery(unsigned long currentTimeMs) {
     if (vinPending && currentTimeMs - lastVinRequestMs > 5000) vinPending = false;
     if (vinDisabled || vinBuffer[0] != '\0' || canFramesB == 0 ||
         activeSequence != CanSequence::NONE) return;
+
+    // The OBD-II fallback owns its own retry loop (0x7DF -> 0x7E8). Start it
+    // once; when the probe gives up without a VIN, the ladder is exhausted.
+    if (vinStep == VinStep::OBD_0902) {
+        if (vinObdRequest || vinObdPending) return;
+        if (!vinObdTried) {
+            if (udsQueryBusy()) return;
+            vinObdTried = true;
+            requestVinObdProbe();
+            return;
+        }
+        vinAdvanceStep("no reply to 09 02");
+        return;
+    }
+
     if (udsQueryBusy()) return;
     if (vinPending && currentTimeMs - lastVinRequestMs < 5000) return;
-    if (lastVinRequestMs != 0 && currentTimeMs - lastVinRequestMs < 30000) return;
+    // Short spacing: three sources have to be discovered within the first
+    // minute of a drive, not one attempt per 30 s. udsQueryBusy() already
+    // keeps this from competing with the Tier-1 polls.
+    if (lastVinRequestMs != 0 && currentTimeMs - lastVinRequestMs < 3000) return;
+    // Two silent attempts on one address are enough evidence to move on.
+    if (vinStepAttempts >= 2 && vinStepResponses == vinResponseCount) {
+        vinAdvanceStep("no reply");
+        return;
+    }
+    // 02 21 81: Nissan VCM local identifier for the VIN (whitelisted frame).
     const uint8_t request[8] = {0x02, 0x21, 0x81, 0, 0, 0, 0, 0};
     if (sendCAN(0x797, request, sizeof(request))) {
         vinPending = true;
         vinRequestCount++;
+        vinStepAttempts++;
         lastVinRequestMs = currentTimeMs;
-        Serial.println("VIN request sent on IT-CAN");
+        Serial.println("VIN request sent on IT-CAN (21 81)");
+    } else {
+        // A blocked or dropped request must still count, otherwise the ladder
+        // retries the same rejected frame forever and floods the log.
+        vinStepAttempts++;
+        lastVinRequestMs = currentTimeMs;
     }
 #else
     (void)currentTimeMs;

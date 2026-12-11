@@ -28,11 +28,11 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.177"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.178"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: same history/tariff/VIN fixes as 2can 243, SIM800 build"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.242"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: OEM climate frame first (no charge side-effect), FAT reserve for history, visible history write failures"
+#define LEAF_FIRMWARE_VERSION "FR-2can.243"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: cell spread + gear/VIN in status, tariff saves, history kept"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -1112,13 +1112,36 @@ static void jsonHexPayload(uint32_t id, char* out, size_t outSize) {
   hexFromBuf(buf, len, out, outSize);
 }
 
+// Gear shown in the UI. The UDS answer needs an extended session, while the
+// 0x421 broadcast carries the same selector position all the time, so prefer
+// the fresh UDS value and fall back to a fresh 0x421 frame. A stale value is
+// worse than none: after the car sleeps, the last "P" is not a fact.
+static const char* gearTextFresh() {
+  if (udsData.gearMs && millis() - udsData.gearMs < 30000UL) {
+    const char* t = udsGearText();
+    if (t[0]) return t;
+  }
+  uint32_t age = selectorAgeMs();
+  if (age != UINT32_MAX && age < 30000UL) {
+    switch (evData.selectorGear) {
+      case 1: return "P";
+      case 2: return "R";
+      case 3: return "N";
+      case 4: return "D";
+      case 7: return "Eco";
+      default: break;
+    }
+  }
+  return "";
+}
+
 void handleApiStatus() {
   noteUserActivity();  bool sequenceActive = (activeSequence != CanSequence::NONE);
   float gLat = 0, gLon = 0, gAlt = 0, gSpd = 0;
   uint32_t gAge = 0;
   bool gpsValid = modemGpsFix(&gLat, &gLon, &gAlt, &gSpd, &gAge);
   SimTrafficInfo simInfo = simTrafficInfo();
-  char json[3400];
+  char json[3800];
   char h1db[26], h5bc[26], h7bb[26], h79a[26], h5c0[26], h1dba[26];
   jsonHexPayload(0x1DB, h1db, sizeof(h1db));
   jsonHexPayload(0x5BC, h5bc, sizeof(h5bc));
@@ -1132,6 +1155,7 @@ void handleApiStatus() {
     "\"lock\":%d,\"setpoint\":%.1f,\"fan\":%.0f,\"heat\":%d,\"cool\":%d,\"vent\":%d,"
     "\"soh\":%d,\"gids\":%d,\"v\":%.1f,\"i\":%.1f,\"power\":%.1f,\"pack\":%d,\"vvalid\":%d,\"amb\":%.1f,"
     "\"isoc\":%.1f,\"irange\":%d,\"btemp\":%.1f,\"cdelta\":%d,"
+    "\"cmin\":%d,\"cmax\":%d,\"cavg\":%d,\"cweak\":%d,\"cage\":%lu,"
     "\"odo\":%lu,\"vin\":\"%s\",\"hvac_timer\":%u,"
     "\"on\":%d,\"seq\":%d,\"last_seq\":%d,\"last_seq_source\":\"%s\",\"last_seq_ms\":%lu,\"locking\":%d,\"lights\":%d,"
     "\"evcan\":%d,\"rxonly\":%d,\"fa\":%lu,\"fb\":%lu,"
@@ -1170,6 +1194,8 @@ void handleApiStatus() {
     evData.soh, evData.gids, evData.packVoltage, evData.packCurrent, evData.packPower,
     evData.packDataValid ? 1 : 0, evData.packVoltageValid ? 1 : 0, evData.ambientTemp,
     evData.instrumentSOC, evData.instrumentRange, evData.batteryTemp, evData.cellDeltaMv,
+    evData.cellMvMin, evData.cellMvMax, evData.cellMvAvg, evData.cellWeakNo,
+    (unsigned long)(evData.cellReadMs ? (millis() - evData.cellReadMs) / 1000UL : 0UL),
     (unsigned long)evData.odometerKm, evData.vin, hvacTimerRemainingMinutes(),
     (int)evData.vehicleOn,
     sequenceActive ? 1 : 0, (int)lastSequenceType(), lastSequenceSource(), lastSequenceStartedMs(),
@@ -1216,8 +1242,7 @@ void handleApiStatus() {
     chargeLimitFired ? 1 : 0,
     (isChargingNow || tripLogIsCharging()) ? 1 : 0,
     tripLogIsCharging() ? 1 : 0,
-    udsGearText(),
-    (double)udsData.v12, (double)udsData.i12,
+    gearTextFresh(), (double)udsData.v12, (double)udsData.i12,
     (int)udsData.plug, (int)udsData.chargeMode,
     (double)udsData.speed, udsData.obcW,
     (unsigned long)udsData.qcCount, (unsigned long)udsData.l1l2Count,

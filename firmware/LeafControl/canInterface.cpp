@@ -109,9 +109,10 @@ static bool txAllowed(uint32_t id, const uint8_t* data, uint8_t len, bool bypass
     }
   }
   if (id == 0x79B && len == 8 && data) {
-    // Cell group 0x02 is no longer polled (its only consumer was the cell
-    // delta tile, which was removed), so the whitelist stays at the groups we
-    // actually ask for.
+    // Read-only battery group requests. 0x02 (96 cell voltages) is polled by
+    // manageBmsDiagnostics for the "Ячейки" tile; the whitelist used to drop it,
+    // so every fourth poll was rejected and the cell spread never arrived.
+    static const uint8_t bmsCellRequest[8] = {0x02, 0x21, 0x02, 0, 0, 0, 0, 0};
     static const uint8_t bmsTempRequest[8] = {0x02, 0x21, 0x04, 0, 0, 0, 0, 0};
     static const uint8_t bmsBatteryRequest[8] = {0x02, 0x21, 0x01, 0, 0, 0, 0, 0};
     static const uint8_t bmsSohRequest[8] = {0x02, 0x21, 0x61, 0, 0, 0, 0, 0};
@@ -119,7 +120,9 @@ static bool txAllowed(uint32_t id, const uint8_t* data, uint8_t len, bool bypass
     // STmin 20 ms: the 198-byte cell reply arrives back-to-back at 500 kbps in
     // ~4 ms, which the ESP32 loses whenever Wi-Fi/TLS work stalls the loop.
     static const uint8_t isoTpFlowControlSlow[8] = {0x30, 0x00, 0x14, 0, 0, 0, 0, 0};
-    allowed = memcmp(data, bmsTempRequest, sizeof(bmsTempRequest)) == 0 ||
+    allowed = allowed ||
+              memcmp(data, bmsCellRequest, sizeof(bmsCellRequest)) == 0 ||
+              memcmp(data, bmsTempRequest, sizeof(bmsTempRequest)) == 0 ||
               memcmp(data, bmsBatteryRequest, sizeof(bmsBatteryRequest)) == 0 ||
               memcmp(data, bmsSohRequest, sizeof(bmsSohRequest)) == 0 ||
               memcmp(data, isoTpFlowControl, sizeof(isoTpFlowControl)) == 0 ||
@@ -127,10 +130,13 @@ static bool txAllowed(uint32_t id, const uint8_t* data, uint8_t len, bool bypass
   }
   if (id == 0x797 && len == 8 && data) {
     // VIN read (UDS ReadDataByIdentifier 0x21 0x81) and its ISO-TP flow
-    // control. Read-only diagnostic request, previously used on this car.
+    // control. Additive: a plain assignment here used to clear the permission
+    // udsWhitelistHit() had just granted, so every Tier-1 UDS request on 0x797
+    // (gear, 12 V, plug, speed) was rejected as "blocked by whitelist".
     static const uint8_t vinRequest[8] = {0x02, 0x21, 0x81, 0, 0, 0, 0, 0};
     static const uint8_t vinFlowControl[8] = {0x30, 0x00, 0x00, 0, 0, 0, 0, 0};
-    allowed = memcmp(data, vinRequest, sizeof(vinRequest)) == 0 ||
+    allowed = allowed ||
+              memcmp(data, vinRequest, sizeof(vinRequest)) == 0 ||
               memcmp(data, vinFlowControl, sizeof(vinFlowControl)) == 0;
   }
   // Standard OBD-II VIN request (mode 09 PID 02) on the functional address.
@@ -141,12 +147,17 @@ static bool txAllowed(uint32_t id, const uint8_t* data, uint8_t len, bool bypass
       (id == 0x7DF || id == 0x7E0)) {
     static const uint8_t vinObdRequest[8] = {0x02, 0x09, 0x02, 0, 0, 0, 0, 0};
     static const uint8_t vinObdFlowControl[8] = {0x30, 0x00, 0x00, 0, 0, 0, 0, 0};
-    allowed = memcmp(data, vinObdRequest, sizeof(vinObdRequest)) == 0 ||
+    allowed = allowed ||
+              memcmp(data, vinObdRequest, sizeof(vinObdRequest)) == 0 ||
               memcmp(data, vinObdFlowControl, sizeof(vinObdFlowControl)) == 0;
   }
   if (!allowed && !bypassWhitelist) {
-    Serial.printf("! CAN TX blocked by whitelist: 0x%03lX len=%u\n",
-                  (unsigned long)id, len);
+    // Print the first bytes: "0x797 blocked" alone does not say whether it was
+    // a session request, a DID read or a flow-control frame.
+    Serial.printf("! CAN TX blocked by whitelist: 0x%03lX len=%u data=%02X %02X %02X %02X\n",
+                  (unsigned long)id, len,
+                  data ? data[0] : 0, data && len > 1 ? data[1] : 0,
+                  data && len > 2 ? data[2] : 0, data && len > 3 ? data[3] : 0);
     canLoggerAppend('B', '!', id, data, len);
     return false;
   }
