@@ -132,6 +132,15 @@ typedef void (*SequencePayloadModifier)(uint8_t* data, uint8_t len);
 // Application layer payload modifiers
 void setHVACTargetTemperature(float setpoint);
 
+// Кадр включения климата: сначала OEM `4E 08 0A 00` этой машины (не несёт
+// байт зарядки 0x12, из-за которого вместе с климатом стартовала зарядка),
+// при отсутствии подтверждения по 0x54B — один повтор проверенным OVMS
+// `4E 08 12 00`. hvacOnFrameBegin() сразу после принятого HVAC_ON,
+// hvacOnFrameTick() — из главного цикла.
+void setHvacOnFrame(bool oem);
+void hvacOnFrameBegin();
+void hvacOnFrameTick();
+
 // Returns false if another sequence is still active (caller should report "busy")
 bool startSequence(CanSequence seq, unsigned long currentTimeMs, const char* source);
 const char* lastSequenceSource();

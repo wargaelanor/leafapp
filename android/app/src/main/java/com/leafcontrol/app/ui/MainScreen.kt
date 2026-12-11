@@ -1540,13 +1540,20 @@ private fun HistoryChart(
     defaults: Set<String>,
     charge: Boolean = false,
 ) {
-    val defs = listOf(
+    val defs = listOfNotNull(
         ChartSeriesDef("kw", "Мощность, кВт", Color(0xFF2E86DE)),
-        ChartSeriesDef("spd", "Скорость, км/ч", Color(0xFF34C759)),
+        // На зарядке машина стоит: ряд «Скорость» всегда нулевой и только
+        // засоряет легенду графика сеанса зарядки.
+        if (charge) null else ChartSeriesDef("spd", "Скорость, км/ч", Color(0xFF34C759)),
         ChartSeriesDef("soc", "Заряд, %", Color(0xFFAF52DE)),
         ChartSeriesDef("batt", "Батарея, °C", Color(0xFFFF9500)),
     )
-    var selected by remember { mutableStateOf(defaults) }
+    // remember без ключей держал старый выбор серий, когда тот же слот
+    // переключался с поездки на зарядку: подсвеченные ряды оказывались
+    // не из defaults и график пустел.
+    var selected by remember(defaults, charge) {
+        mutableStateOf(defaults.intersect(defs.map { it.key }.toSet()))
+    }
     var probeFrac by remember { mutableStateOf<Float?>(null) }
 
     fun vals(key: String): List<Pair<Long, Double>> = when (key) {

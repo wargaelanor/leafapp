@@ -365,6 +365,7 @@ void modemTick() {
     if (!startSequence(turnOn ? CanSequence::HVAC_ON : CanSequence::HVAC_OFF, millis(), "authorized_call")) {
       Serial.println("[call] climate command rejected: CAN sequence busy");
     } else if (turnOn) {
+      hvacOnFrameBegin();
       // A call used to start an unbounded session: the blower ran until the
       // next call switched it off. Arm the user's last chosen duration.
       armHvacTimer(0);

@@ -20,7 +20,11 @@ static const char* AUTO_PREFIX = "can_";      // /can_<epoch>.bin
 static const uint32_t AUTO_TAIL_MS = 300000UL;   // 5 минут после конца сессии
 static const uint32_t AUTO_MAX_MS = 5400000UL;   // страховка: 90 минут
 static const size_t AUTO_MAX_BYTES = 7UL * 1024UL * 1024UL;
-static const size_t AUTO_RESERVE = 512UL * 1024UL;  // оставить под историю
+// Оставить под историю: trips 1 МБ + charges 256 КБ + climate 64 КБ, плюс
+// /tmp.jsonl во время rotateFile (половина файла поездок). При старых 512 КБ
+// три неотправленные авто-сессии забивали FAT до отказа и записи поездок
+// терялись молча.
+static const size_t AUTO_RESERVE = 2560UL * 1024UL;
 static const size_t AUTO_KEEP = 3;               // сколько сессий ждут выгрузки
 static const uint32_t TICK_MS = 1000UL;
 
@@ -33,7 +37,8 @@ static uint32_t recordingStartedMs = 0;
 static bool recording = false;
 static bool full = false;
 static bool fsReady = false;
-static bool fsAttempted = false;
+static uint8_t fsAttempts = 0;
+static bool fsRepaired = false;
 
 static bool autoSession = false;
 static bool autoHeld = false;
@@ -45,8 +50,11 @@ static char sessionPath[40] = "/canlog.bin";
 
 static bool mountFs() {
   if (fsReady) return true;
-  if (fsAttempted) return false;
-  fsAttempted = true;
+  // Несколько попыток, а не одна навсегда: раньше первая неудача латала
+  // fsAttempted, и раздел считался недоступным до перезагрузки, хотя FFat
+  // мог подняться позже (tripLog монтирует его первым).
+  if (fsAttempts >= 3) return false;
+  fsAttempts++;
   // Никогда не форматируем раздел: на нём же лежит история поездок.
   fsReady = FFat.begin(false);
   if (fsReady) capacityRecords = (FFat.totalBytes() - 4096U) / sizeof(CanLogRecord);
@@ -59,6 +67,47 @@ static size_t freeBytes() {
   size_t used = FFat.usedBytes();
   return total > used ? total - used : 0;
 }
+
+static int countRootEntries() {
+  if (!mountFs()) return -1;
+  File dir = FFat.open("/");
+  if (!dir) return -1;
+  int n = 0;
+  File f;
+  while ((f = dir.openNextFile())) { n++; f.close(); }
+  dir.close();
+  return n;
+}
+
+// Восстановление после потери кластеров. Бывает, что раздел почти полон, а
+// каталог пуст: цепочки остались в FAT без записей в директории (сбой питания
+// при записи или удалении). Тогда история физически не помещается — appendRecord
+// падает, а вытеснять нечего, потому что файлов не видно. Читать нечего,
+// поэтому единственный способ вернуть место истории — пересоздать ФС.
+bool canLoggerRepairIfLost() {
+  if (!mountFs()) return false;
+  int entries = countRootEntries();
+  if (entries < 0) return false;
+  size_t used = FFat.usedBytes();
+  if (entries > 0 || used == 0) return true;
+  Serial.printf("[fs] раздел занят на %lu байт, но файлов нет — пересоздаю FAT\n",
+                (unsigned long)used);
+  FFat.end();
+  fsReady = false;
+  fsAttempts = 0;
+  if (!FFat.format(FFAT_WIPE_QUICK)) {
+    Serial.println("[fs] форматирование FAT не удалось");
+    fsAttempts = 3;
+    return false;
+  }
+  if (!mountFs()) return false;
+  fsRepaired = true;
+  Serial.printf("[fs] FAT пересоздан, свободно %lu байт\n", (unsigned long)freeBytes());
+  return true;
+}
+
+// true — раздел был пересоздан этой загрузкой (видно в /api/status как fs_repaired).
+bool canLoggerWasRepaired() { return fsRepaired; }
 
 static const char* baseName(const char* path) {
   const char* slash = strrchr(path, '/');
@@ -128,6 +177,86 @@ static void evictOldSessions() {
                   name, (unsigned)(bytes / 1024));
     FFat.remove(path);
   }
+}
+
+// Истории поездок нужен запас, которым CAN-сессии не должны пользоваться:
+// выгрузка может встать на часы, а три сессии по 7 МБ заполняют весь FAT.
+// Выкидываем самую старую неотправленную сессию, пока нужное место не
+// появится; последняя (свежая) остаётся в любом случае.
+bool canLoggerEnsureFree(size_t need) {
+  if (freeBytes() >= need) return true;
+  if (!mountFs()) return false;
+  char name[40];
+  size_t bytes = 0;
+  for (int guard = 0; guard < 32 && freeBytes() < need; guard++) {
+    if (!findSession(false, name, sizeof(name), &bytes)) break;
+    char path[48];
+    snprintf(path, sizeof(path), "/%s", name);
+    Serial.printf("[can] освобождаю %u КБ под историю (сессия %s)\n",
+                  (unsigned)(bytes / 1024), name);
+    if (!FFat.remove(path)) break;
+  }
+  return freeBytes() >= need;
+}
+
+size_t canLoggerFreeBytes() { return freeBytes(); }
+
+// 0 — раздел не смонтирован; иначе общий размер FAT, чтобы отличить
+// «место кончилось» от «файловая система недоступна».
+size_t canLoggerTotalBytes() {
+  if (!mountFs()) return 0;
+  return FFat.totalBytes();
+}
+
+// JSON-массив [{"n":"имя","s":байт}, ...] по корню FAT. Нужен, когда места
+// почти не осталось, а ни одного CAN-лога не видно: без списка непонятно,
+// чем именно занят раздел.
+size_t canLoggerFilesJson(char* out, size_t outSize) {
+  if (!out || outSize < 3) return 0;
+  out[0] = '\0';
+  if (!mountFs()) {
+    snprintf(out, outSize, "[{\"n\":\"<not-mounted>\",\"s\":0}]");
+    return strlen(out);
+  }
+  // usedBytes разделяет «занято файлами» и «занято битым FAT»: список может
+  // быть пустым, а раздел почти полным — это потерянные кластеры, и лечатся
+  // они только пересозданием файловой системы, а не вытеснением сессий.
+  char items[768];
+  items[0] = '\0';
+  size_t off = 0;
+  // Известные пути проверяем напрямую: пустой листинг при почти полном
+  // разделе означает либо потерянные кластеры, либо сломанный каталог.
+  static const char* known[] = {"/trips.jsonl", "/charges.jsonl", "/climate.jsonl",
+                                "/tmp.jsonl", "/ota_state.json", "/settings.json"};
+  for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+    File k = FFat.open(known[i], FILE_READ);
+    int n = snprintf(items + off, sizeof(items) - off, "%s{\"n\":\"%s\",\"s\":%ld}",
+                     off ? "," : "", known[i] + 1, k ? (long)k.size() : -1L);
+    if (k) k.close();
+    if (n <= 0 || off + (size_t)n >= sizeof(items) - 2) break;
+    off += (size_t)n;
+  }
+  File dir = FFat.open("/");
+  int rootEntries = 0;
+  if (!dir) {
+    strlcat(items, ",{\"n\":\"<dir-error>\",\"s\":0}", sizeof(items));
+  } else {
+    File f;
+    while ((f = dir.openNextFile())) {
+      rootEntries++;
+      const char* base = strrchr(f.name(), '/');
+      base = base ? base + 1 : f.name();
+      int n = snprintf(items + off, sizeof(items) - off, "%s{\"n\":\"%s\",\"s\":%lu}",
+                       off ? "," : "", base, (unsigned long)f.size());
+      if (n <= 0 || off + (size_t)n >= sizeof(items) - 2) { f.close(); break; }
+      off += (size_t)n;
+      f.close();
+    }
+    dir.close();
+  }
+  snprintf(out, outSize, "[{\"n\":\"<used>\",\"s\":%lu},{\"n\":\"<root_entries>\",\"s\":%d}%s%s]",
+           (unsigned long)FFat.usedBytes(), rootEntries, off ? "," : "", items);
+  return strlen(out);
 }
 
 static bool flushPending() {

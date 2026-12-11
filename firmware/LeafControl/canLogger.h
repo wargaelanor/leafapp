@@ -23,6 +23,19 @@ bool canLoggerIsAuto();
 size_t canLoggerSessionBytes();
 size_t canLoggerPendingCount();
 
+// Гарантировать место на FAT для записи истории поездок: старые
+// неотправленные CAN-сессии удаляются, пока не освободится need байт.
+// false — место не удалось добыть (историческая запись в опасности).
+bool canLoggerEnsureFree(size_t need);
+size_t canLoggerFreeBytes();
+size_t canLoggerTotalBytes();
+size_t canLoggerFilesJson(char* out, size_t outSize);
+
+// Пересоздать FAT, если раздел занят, а файлов нет (потерянные кластеры):
+// иначе истории негде писаться. false — восстановить не удалось.
+bool canLoggerRepairIfLost();
+bool canLoggerWasRepaired();
+
 // Очередь выгрузки: самая старая неотправленная сессия.
 bool canLoggerNextPending(char* out, size_t outSize, size_t* bytes);
 bool canLoggerExists(const char* name);

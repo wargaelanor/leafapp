@@ -151,12 +151,20 @@ object HistoryDb {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
-            // The board records the same trip independently of the phone. When
-            // its copy arrives, drop the phone copy instead of counting twice.
-            if (t.source == "board" || t.source == "server") {
+            // Плата пишет ту же поездку сама, а сервер ещё и переписывает
+            // start/end при слиянии дублей, поэтому PK start_ms не совпадает:
+            // без удаления чужих копий одна поездка хранилась и считалась
+            // два-три раза. Приоритет: server > board > phone.
+            val rank = when (t.source) { "server" -> 2; "board" -> 1; else -> 0 }
+            if (rank == 1 && overlapping(db, "trips", "'server'", t.startMs, t.endMs)) {
+                db.setTransactionSuccessful()
+                return
+            }
+            if (rank > 0) {
+                val losers = if (rank == 2) "'phone','board'" else "'phone'"
                 db.delete(
                     "trips",
-                    "source = 'phone' AND ABS(start_ms - ?) <= $DEDUPE_START_MS " +
+                    "source IN ($losers) AND ABS(start_ms - ?) <= $DEDUPE_START_MS " +
                         "AND ABS(end_ms - ?) <= $DEDUPE_END_MS",
                     arrayOf(t.startMs.toString(), t.endMs.toString()),
                 )
@@ -172,10 +180,16 @@ object HistoryDb {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
-            if (c.source == "board" || c.source == "server") {
+            val rank = when (c.source) { "server" -> 2; "board" -> 1; else -> 0 }
+            if (rank == 1 && overlapping(db, "charges", "'server'", c.startMs, c.endMs)) {
+                db.setTransactionSuccessful()
+                return
+            }
+            if (rank > 0) {
+                val losers = if (rank == 2) "'phone','board'" else "'phone'"
                 db.delete(
                     "charges",
-                    "source = 'phone' AND ABS(start_ms - ?) <= $DEDUPE_START_MS " +
+                    "source IN ($losers) AND ABS(start_ms - ?) <= $DEDUPE_START_MS " +
                         "AND ABS(end_ms - ?) <= $DEDUPE_END_MS",
                     arrayOf(c.startMs.toString(), c.endMs.toString()),
                 )
@@ -192,13 +206,20 @@ object HistoryDb {
 
     fun hasBoardChargeNear(startMs: Long, endMs: Long): Boolean = hasBoardNear("charges", startMs, endMs)
 
-    private fun hasBoardNear(table: String, startMs: Long, endMs: Long): Boolean {
-        helper.readableDatabase.rawQuery(
-            "SELECT 1 FROM $table WHERE source IN ('board', 'server') " +
-                "AND ABS(start_ms - ?) <= $DEDUPE_START_MS AND ABS(end_ms - ?) <= $DEDUPE_END_MS LIMIT 1",
-            arrayOf(startMs.toString(), endMs.toString()),
-        ).use { return it.moveToFirst() }
-    }
+    private fun hasBoardNear(table: String, startMs: Long, endMs: Long): Boolean =
+        overlapping(helper.readableDatabase, table, "'board','server'", startMs, endMs)
+
+    private fun overlapping(
+        db: SQLiteDatabase,
+        table: String,
+        sources: String,
+        startMs: Long,
+        endMs: Long,
+    ): Boolean = db.rawQuery(
+        "SELECT 1 FROM $table WHERE source IN ($sources) " +
+            "AND ABS(start_ms - ?) <= $DEDUPE_START_MS AND ABS(end_ms - ?) <= $DEDUPE_END_MS LIMIT 1",
+        arrayOf(startMs.toString(), endMs.toString()),
+    ).use { it.moveToFirst() }
 
     private fun tripValues(t: Trip) = ContentValues().apply {
         put("start_ms", t.startMs)

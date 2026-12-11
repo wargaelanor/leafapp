@@ -143,6 +143,10 @@ static ConfigBool       conf_uds_enable("uds_enable", true);
 // Some cars have no TPMS sensors: without this flag the 0x743 pressure DIDs
 // are never asked for, so the poller does not collect guaranteed timeouts.
 static ConfigBool       conf_uds_tpms("uds_tpms", false);
+// CAN-сессии для разбора. Раньше писались всегда: каждая поездка занимала до
+// 7 МБ flash и столько же трафика SIM, а обрыв питания посреди записи оставлял
+// потерянные кластеры — после этого история поездок переставала писаться.
+static ConfigBool       conf_can_log("can_log", false);
 static ConfigInt        conf_sleep_after_h("sleep_after_h", 24);
 static ConfigInt        conf_vehicle_profile("vehicle_profile", 0);
 static ConfigInt        conf_wake_fast_min("wake_fast_min", 5);
@@ -208,6 +212,7 @@ void initConfiguration() {
     conf_sleep_enabled.load();
     conf_uds_enable.load();
     conf_uds_tpms.load();
+    conf_can_log.load();
     conf_sleep_after_h.load();
   conf_vehicle_profile.load();
     conf_wake_fast_min.load();
@@ -335,6 +340,8 @@ bool getUdsEnabled() { return conf_uds_enable.get(); }
 ConfigStatus setUdsEnabled(bool value) { return conf_uds_enable.set(value); }
 bool getUdsTpmsEnabled() { return conf_uds_tpms.get(); }
 ConfigStatus setUdsTpmsEnabled(bool value) { return conf_uds_tpms.set(value); }
+bool getCanLogEnabled() { return conf_can_log.get(); }
+ConfigStatus setCanLogEnabled(bool value) { return conf_can_log.set(value); }
 
 int getSleepAfterHours() {
     int v = conf_sleep_after_h.get();

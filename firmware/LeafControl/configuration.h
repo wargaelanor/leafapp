@@ -84,6 +84,11 @@ ConfigStatus setUdsEnabled(bool value);
 bool getUdsTpmsEnabled();
 ConfigStatus setUdsTpmsEnabled(bool value);
 
+// Запись CAN-сессий для разбора (по умолчанию выключена). Каждая сессия —
+// до 7 МБ во flash и столько же трафика SIM; включать только для отладки.
+bool getCanLogEnabled();
+ConfigStatus setCanLogEnabled(bool value);
+
 // Подсказка восстановления Wi-Fi: поднимать точку доступа при загрузке,
 // если прошлая сессия закончилась недоступностью сохранённой сети.
 bool getWifiRecoveryHint();

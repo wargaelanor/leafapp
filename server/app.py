@@ -403,6 +403,19 @@ def _hist_cached(name, key, ttl, build):
     return value
 
 
+def _bucket_since(since, size=300):
+    """Round a rolling ``since = now() - window`` down to a fixed size.
+
+    Статистика спрашивает «за 24 часа», поэтому since() двигается каждую
+    секунду и делал каждый ключ кэша уникальным: 300-тысячные сканы за
+    movement_windows()/reconstructed_charge_rows() выполнялись на каждый
+    клик по периоду. Округление вниз даёт надмножество запрошенного окна,
+    никогда не подмножество, а размер больше TTL кэша (120 с).
+    """
+    ts = int(since or 0)
+    return ts - ts % size if ts > 0 else 0
+
+
 def _json1_ok(c):
     """SQLite JSON1 is built in since 3.38; fall back to Python parsing if not."""
     global _JSON1
@@ -483,10 +496,20 @@ def canonical_sessions(rows):
         if ri != rj:
             parent[max(ri, rj)] = min(ri, rj)
 
-    for i in range(len(rows)):
-        for j in range(i + 1, len(rows)):
-            if rows[i]["kind"] == rows[j]["kind"] and sessions_overlap(rows[i], rows[j]):
+    # Sweep instead of the old all-pairs scan. Rows sorted by start only ever
+    # need to meet the sessions that are still open at that moment, so a
+    # 2000-row /api/stats call stays linear instead of doing ~2 million
+    # overlap checks twice (augment + get_stats both call this).
+    bounds = [session_bounds(r) for r in rows]
+    active = []
+    for i in sorted(range(len(rows)), key=lambda k: bounds[k][0]):
+        start_i = bounds[i][0]
+        active = [j for j in active if bounds[j][1] + 120 >= start_i]
+        for j in active:
+            if rows[i]["kind"] == rows[j]["kind"] and \
+                    start_i <= bounds[j][1] + 120 and bounds[j][0] <= bounds[i][1] + 120:
                 union(i, j)
+        active.append(i)
 
     groups = {}
     for i, row in enumerate(rows):
@@ -675,6 +698,7 @@ def charge_runs_from_samples(points):
 
 def reconstructed_charge_rows(c, device_id, since=0, until=None):
     until = until if until is not None else now() + 300
+    since = _bucket_since(since)
     key = (int(device_id), int(since))
 
     def build():
@@ -743,6 +767,7 @@ TRIP_GAP_S = 600
 def movement_windows(c, device_id, since=0, until=None):
     """Returns [(start, end), ...] of drives seen in the speed samples."""
     until = until if until is not None else now() + 300
+    since = _bucket_since(since)
     key = (int(device_id), int(since))
 
     def build():
@@ -2620,11 +2645,16 @@ class Api(BaseHTTPRequestHandler):
             return self.err(404, "device not found")
         days = int(q.get("days", "0"))
         since = now() - days * 86400 if days > 0 else 0
+        # Cut the window in SQL before anything iterates it: the old query
+        # pulled the newest 2000 sessions for every period and then threw the
+        # old ones away after two full dedup passes.
+        window_from = since - 86400 if since else 0
         with read_db() as c:
             all_rows = c.execute(
                 "SELECT * FROM dev_sessions WHERE device_id=? "
+                "AND COALESCE(ended_at, started_at, 0) >= ? "
                 "ORDER BY COALESCE(ended_at,started_at) DESC LIMIT 2000",
-                (d["id"],),
+                (d["id"], window_from),
             ).fetchall()
             all_rows = augment_rows_with_samples(c, all_rows, d["id"], since, now() + 300)
             canonical = canonical_sessions(all_rows)

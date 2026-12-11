@@ -24,6 +24,10 @@ bool tripLogIsCharging();    // true while a charge session is being recorded
 // CanLogger пишет CAN-лог для разбора.
 bool tripLogSessionActive();
 
+// Сколько записей истории не удалось сохранить на FAT (место кончилось).
+// Видно в /api/status как hist_fail: пока 0 — история пишется полностью.
+uint32_t tripLogHistWriteFails();
+
 // Отметка: запись с таким временем окончания уже ушла на сервер.
 void tripLogNoteRecordSent(uint32_t endEpoch);
 

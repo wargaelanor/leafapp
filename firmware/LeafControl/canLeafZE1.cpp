@@ -710,12 +710,23 @@ static const SequenceStep seq_refresh[] = {
     MSG_STEP(hvac_init, 4, 400)
 };
 
-// This car previously started climate reliably with the 0x12 enable and 0x32
-// AUTO_DISABLE close payloads. Restore that proven command, but keep the wake
-// and release tails short so the cluster self-test/parking-brake lamp does not
-// keep blinking as it did with the old 136-frame sequence.
+// Byte 2 of the OVMS enable `4E 08 12 00` is the same 0x12 that carries the
+// remote-charge request in `66 08 12 00`, so on this car starting climate also
+// started a charge nobody had asked for. The OEM TCU frame for this car
+// (AGENT.md, catalog §8.6) is `4E 08 0A 00` and requests climate only. The
+// OVMS frame stays as a verified fallback: if the BCM does not confirm HVAC on
+// 0x54B we retry once with it, so this choice can never leave climate dead.
+static uint8_t hvacOnData[4] = {0x4E, 0x08, 0x0A, 0x00};
+static bool hvacOnDataOem = true;
+static unsigned long hvacFrameCheckAtMs = 0;
+
+void setHvacOnFrame(bool oem) {
+    hvacOnData[2] = oem ? 0x0A : 0x12;
+    hvacOnDataOem = oem;
+}
+
 static const SequenceStep seq_hvac_on[] = {
-    MSG_STEP(hvac_on_legacy, 24, 100)
+    { hvac_on_legacy.identifier, hvacOnData, sizeof(hvacOnData), 24, 100, 0, nullptr }
 };
 
 // Remote climate OFF: 0x54B flips to "off" on the first 56 08 0A frame, the
@@ -831,6 +842,37 @@ bool startSequence(CanSequence seq, unsigned long currentTimeMs, const char* sou
     nextCANEventTime = currentTimeMs;
     return true;
 #endif
+}
+
+// --- Подтверждение кадра климата по 0x54B ---------------------------------
+// Вызывается сразу после принятого HVAC_ON. Через 4 с (24 кадра × 100 мс плюс
+// пробуждение шины) смотрим, подтвердил ли BCM запуск. Если нет и мы шли
+// OEM-кадром — один раз повторяем проверенным OVMS `4E 08 12 00`.
+extern bool isHvacOn;
+
+void hvacOnFrameBegin() {
+    setHvacOnFrame(true);
+    hvacFrameCheckAtMs = millis() + 6000UL;
+}
+
+void hvacOnFrameTick() {
+    if (hvacFrameCheckAtMs == 0 || (long)(millis() - hvacFrameCheckAtMs) < 0) return;
+    // Кадры ещё идут — не теряем проверку, просто откладываем её.
+    if (activeSequence != CanSequence::NONE) {
+        hvacFrameCheckAtMs = millis() + 1000UL;
+        return;
+    }
+    hvacFrameCheckAtMs = 0;
+    if (isHvacOn) {
+        Serial.printf("[hvac] запуск подтверждён по 0x54B (кадр %s)\n",
+                      hvacOnDataOem ? "OEM 4E 08 0A" : "OVMS 4E 08 12");
+        return;
+    }
+    if (!hvacOnDataOem) return;
+    Serial.println("[hvac] 0x54B не подтверждает запуск — повтор OVMS-кадром 4E 08 12 00");
+    setHvacOnFrame(false);
+    hvacFrameCheckAtMs = millis() + 6000UL;
+    startSequence(CanSequence::HVAC_ON, millis(), "hvac_retry");
 }
 
 CanSeqResult manageCANSequence(unsigned long currentTimeMs) {

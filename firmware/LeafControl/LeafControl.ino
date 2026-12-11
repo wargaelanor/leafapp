@@ -31,8 +31,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.177"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: OTA-capable partitions (min_spiffs), gz-only UI, wifi from app, tariff sync"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.241"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: board answers leaf.local on its own AP too (per-interface DNS)"
+#define LEAF_FIRMWARE_VERSION "FR-2can.242"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: OEM climate frame first (no charge side-effect), FAT reserve for history, visible history write failures"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -1118,7 +1118,7 @@ void handleApiStatus() {
   uint32_t gAge = 0;
   bool gpsValid = modemGpsFix(&gLat, &gLon, &gAlt, &gSpd, &gAge);
   SimTrafficInfo simInfo = simTrafficInfo();
-  char json[3200];
+  char json[3400];
   char h1db[26], h5bc[26], h7bb[26], h79a[26], h5c0[26], h1dba[26];
   jsonHexPayload(0x1DB, h1db, sizeof(h1db));
   jsonHexPayload(0x5BC, h5bc, sizeof(h5bc));
@@ -1150,7 +1150,7 @@ void handleApiStatus() {
     "\"wifi_drops\":%lu,\"wifi_drop_reason\":%d,\"wifi_ch\":%d,"
     "\"ap_ch\":%u,\"wifi_mode\":%d,"
     "\"ap_clients\":%u,"
-    "\"trips\":%u,\"charges\":%u,\"driving\":%d,"
+    "\"trips\":%u,\"charges\":%u,\"driving\":%d,\"fs_free\":%lu,\"fs_total\":%lu,\"fs_repaired\":%d,\"hist_fail\":%lu,"
     "\"sim_day_mb\":%.2f,\"sim_week_mb\":%.2f,\"sim_month_mb\":%.2f,"
     "\"sim_total_mb\":%.2f,\"sim_limit_mb\":%d,\"sim_blocked\":%d,"
     "\"night_from\":%u,\"night_to\":%u,\"tariff_day\":%.2f,\"tariff_night\":%.2f,"
@@ -1202,6 +1202,9 @@ void handleApiStatus() {
     (unsigned)WiFi.softAPgetStationNum(),
     (unsigned)tripLogTripsCount(), (unsigned)tripLogChargesCount(),
     (evData.vehicleOn == 1 || tripLogIsDriving() || fabsf(evData.packPower) > 1.0f) ? 1 : 0,
+    (unsigned long)canLoggerFreeBytes(), (unsigned long)canLoggerTotalBytes(),
+    canLoggerWasRepaired() ? 1 : 0,
+    (unsigned long)tripLogHistWriteFails(),
     simInfo.dayMb, simInfo.weekMb, simInfo.monthMb, simInfo.totalMb,
     getSimTrafficLimitMb(), simInfo.blocked ? 1 : 0,
     (unsigned)tripLogNightFrom(), (unsigned)tripLogNightTo(),
@@ -1566,15 +1569,20 @@ void handleTestAvn() {
 
 void handleCanLogStatus() {
   if (!requireDeveloperAuth()) return;
-  char json[260];
+  char files[900];
+  canLoggerFilesJson(files, sizeof(files));
+  char json[1300];
   snprintf(json, sizeof(json),
            "{\"recording\":%s,\"auto\":%s,\"full\":%s,\"available\":%s,\"frames\":%lu,"
-           "\"session_bytes\":%lu,\"pending\":%lu,\"capacity\":%lu}",
+           "\"session_bytes\":%lu,\"pending\":%lu,\"capacity\":%lu,"
+           "\"free\":%lu,\"total\":%lu,\"files\":%s}",
            canLoggerIsRecording() ? "true" : "false", canLoggerIsAuto() ? "true" : "false",
            canLoggerIsFull() ? "true" : "false",
            canLoggerHasLog() ? "true" : "false",
            (unsigned long)canLoggerCount(), (unsigned long)canLoggerSessionBytes(),
-           (unsigned long)canLoggerPendingCount(), (unsigned long)canLoggerCapacity());
+           (unsigned long)canLoggerPendingCount(), (unsigned long)canLoggerCapacity(),
+           (unsigned long)canLoggerFreeBytes(), (unsigned long)canLoggerTotalBytes(),
+           files);
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
 }
@@ -2717,6 +2725,7 @@ void handleHvacOn() {
   Serial.print("Setpoint: ");
   Serial.println(setpoint);
   if (!startSeqOrBusy(CanSequence::HVAC_ON)) { sendBusyHttp(); return; }
+  hvacOnFrameBegin();
   // minutes == 0 used to mean "no limit": the blower then ran until someone
   // switched it off. Arm a bounded session and remember the choice so the
   // call-triggered climate uses the same duration.
@@ -3140,15 +3149,24 @@ static void handleServerCommand(const char* name, const char* argsJson) {
   if (!strcmp(name, "history_clear")) {
     // Сервер — источник правды: очистка истории приходит сюда even if the
     // board was offline when the user cleared it.
-    char scope[16] = "all";
+    // Без явного scope команда не выполняется: раньше пустой argsJson
+    // означал "all" и стирал поездки, зарядки и климат разом.
+    char scope[16] = "";
     const char* p = strstr(argsJson, "\"scope\"");
     if (p) {
       const char* q = strchr(p, ':');
-      if (q && strstr(q, "trips")) snprintf(scope, sizeof(scope), "trips");
-      else if (q && strstr(q, "charges")) snprintf(scope, sizeof(scope), "charges");
+      if (q) {
+        if (strstr(q, "\"trips\"")) snprintf(scope, sizeof(scope), "trips");
+        else if (strstr(q, "\"charges\"")) snprintf(scope, sizeof(scope), "charges");
+        else if (strstr(q, "\"all\"")) snprintf(scope, sizeof(scope), "all");
+      }
     }
-    tripLogClearKind(scope);
-    Serial.printf("[srv] history cleared by server: %s\n", scope);
+    if (!scope[0]) {
+      Serial.println("[srv] history_clear без scope проигнорирована");
+    } else {
+      tripLogClearKind(scope);
+      Serial.printf("[srv] history cleared by server: %s\n", scope);
+    }
   } else if (!strcmp(name, "clim_on")) {
     const char* p = strstr(argsJson, "\"minutes\":");
     int minutes = p ? atoi(p + 10) : 0;
@@ -3156,6 +3174,7 @@ static void handleServerCommand(const char* name, const char* argsJson) {
     // Start the CAN command first: arming a deadline for a rejected (busy)
     // request would queue a pointless HVAC_OFF minutes later.
     if (startSequence(CanSequence::HVAC_ON, millis(), "server")) {
+      hvacOnFrameBegin();
       armHvacTimer((uint16_t)minutes);
       setClimateMinutes(minutes);
       Serial.printf("[srv] климат ON на %d мин\n", minutes);
@@ -3540,8 +3559,10 @@ void loop() {
     tripLogTick();
     // CAN-сессии для разбора: пишутся, пока машина живёт (поездка, климат,
     // зарядка) и ещё 5 минут после; затем уходят на сервер и удаляются.
+    // Включаются только настройкой «Запись CAN-логов»: на серийной машине
+    // они зря жгли flash и трафик SIM.
     if (getRemoteTransport() == RemoteTransport::SERVER) {
-      canLoggerAutoTick(tripLogSessionActive());
+      canLoggerAutoTick(tripLogSessionActive() && getCanLogEnabled());
     }
     // clients stayed on "no" through whole charges when the gateway slept.
     // When the CAR-CAN flag is active it drives the publishing itself (with
@@ -3599,6 +3620,7 @@ void loop() {
     // heartbeat only until the original expiry moment.
     manageHvacSessionKeepalive(millis(), hvacTimerEndsMs != 0);
   }
+  hvacOnFrameTick();
   manageWiFi();
   // Связь с собственным сервером: состояние, очередь команд, история.
   if (!otaInProgress && getRemoteTransport() == RemoteTransport::SERVER) {

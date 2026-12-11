@@ -34,7 +34,7 @@
       : 'В меню браузера (⋮) выберите «Установить приложение» или «Добавить на главный экран».');
   }
 
-  const api = async (p, body, method) => {
+  const api = async (p, body, method, signal) => {
     const opt = { credentials: 'same-origin' };
     // method можно передать отдельно, без тела (DELETE и подобное)
     opt.method = method || (body !== undefined ? 'POST' : 'GET');
@@ -42,6 +42,7 @@
       opt.headers = { 'Content-Type': 'application/json' };
       opt.body = JSON.stringify(body);
     }
+    if (signal) opt.signal = signal;
     const r = await fetch(p, opt);
     let j = null; try { j = await r.json(); } catch {}
     if (!r.ok) throw new Error((j && j.error) || ('ошибка ' + r.status));
@@ -205,13 +206,27 @@
     window.go.__lcStatsWrapped = true;
   }
 
+  // Пока сервер считает период, кнопка уже подсвечена, а ответ более старого
+  // запроса не может перерисовать экран вместо свежего: без этого медленный
+  // «за неделю» приходил после «за месяц» и период выглядел нерабочим.
+  let statsReq = 0;
+  let statsAbort = null;
+
   async function loadStats() {
+    const id = ++statsReq;
+    if (statsAbort) {
+      try { statsAbort.abort(); } catch (e) { /* уже завершён */ }
+    }
+    statsAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     try {
       const device = window.__leafStatus && window.__leafStatus.device_id;
-      const d = await api('/api/stats?days=' + statsDays + (device ? '&device=' + encodeURIComponent(device) : ''));
+      const d = await api('/api/stats?days=' + statsDays + (device ? '&device=' + encodeURIComponent(device) : ''),
+        undefined, undefined, statsAbort && statsAbort.signal);
+      if (id !== statsReq) return;
       statsCache = d;
       renderStats(d);
     } catch (e) {
+      if (id !== statsReq || (e && e.name === 'AbortError')) return;
       const el = $('#st-totals');
       if (el) el.innerHTML = '<div style="color:var(--muted);font-size:13px">' + e.message + '</div>';
     }
@@ -565,16 +580,23 @@
     el.appendChild(svg);
   }
 
-  function renderStats(d) {
-    // периоды
+  function renderPeriods() {
+    const box = $('#st-period');
+    if (!box) return;
     const periods = [[1, '24 часа'], [7, 'неделя'], [30, 'месяц'], [0, 'всё время']];
-    $('#st-period').innerHTML = periods.map(([v, t]) =>
+    box.innerHTML = periods.map(([v, t]) =>
       `<button class="dur-btns" style="flex:0 0 auto;width:auto;padding:6px 10px;border-radius:14px;border:1px solid var(--line);background:${v === statsDays ? 'var(--accent)' : 'var(--surface)'};color:${v === statsDays ? '#fff' : 'var(--text)'}" data-days="${v}">${t}</button>`
     ).join('');
     $$('#st-period button').forEach(b => b.onclick = () => {
       statsDays = Number(b.dataset.days);
+      renderPeriods();
       loadStats();
     });
+  }
+
+  function renderStats(d) {
+    // периоды
+    renderPeriods();
 
     // итоги
     const rows = [

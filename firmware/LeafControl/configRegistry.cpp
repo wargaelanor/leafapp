@@ -1,4 +1,5 @@
 #include "configRegistry.h"
+#include "canLogger.h"
 #include "configuration.h"
 #include "wifiNets.h"
 #include "serverApi.h"
@@ -286,6 +287,15 @@ static void rUds(String& o) { o += getUdsEnabled() ? "true" : "false"; }
 static bool wUds(const char* t) { return setUdsEnabled(cfgTruthy(t)) == ConfigStatus::OK; }
 static void rTpms(String& o) { o += getUdsTpmsEnabled() ? "true" : "false"; }
 static bool wTpms(const char* t) { return setUdsTpmsEnabled(cfgTruthy(t)) == ConfigStatus::OK; }
+static void rCanLog(String& o) { o += getCanLogEnabled() ? "true" : "false"; }
+static bool wCanLog(const char* t) {
+  bool on = cfgTruthy(t);
+  if (setCanLogEnabled(on) != ConfigStatus::OK) return false;
+  // Выключили — не оставляем открытую сессию: она дописывает хвост 5 минут и
+  // закрывается сама через canLoggerAutoTick(false).
+  if (!on) canLoggerAutoTick(false);
+  return true;
+}
 
 // ------------------------------------------------------------------ table
 
@@ -388,6 +398,10 @@ static const CfgItem kTable[] = {
    0, 0, "", 4, false, rUds, wUds},
   {"uds_tpms", "", CFG_BOOL, "TPMS по UDS", "только с датчиками давления", 0, 0, "", 4,
    false, rTpms, wTpms},
+  // По умолчанию выключено: каждая сессия — до 7 МБ flash и трафика SIM, а
+  // история поездок делит с ней тот же раздел.
+  {"can_log", "canlog", CFG_BOOL, "Запись CAN-логов",
+   "для разбора поездок, занимает место и трафик", 0, 0, "", 4, false, rCanLog, wCanLog},
 };
 
 static const char* const kGroups[] = {

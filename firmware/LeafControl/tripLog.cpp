@@ -19,6 +19,7 @@ extern void serverApiHistSample(float soc, float kw, float batt, float spd);
 #include "udsLeaf.h"
 #include "configuration.h"
 #include "canLeafZE1.h"
+#include "canLogger.h"
 
 // Board-side history: the phone can be closed, the board keeps counting. One
 // JSON line per finished trip / charge session in the FAT partition.
@@ -210,6 +211,7 @@ static void rotateFile(const char* path, size_t limitBytes) {
   HISTFS.rename("/tmp.jsonl", path);
   size_t kept = fileLines(path);
   if (strcmp(path, TRIPS_PATH) == 0) tripsCount = kept;
+  else if (strcmp(path, CLIMATE_PATH) == 0) climateCount = kept;
   else chargesCount = kept;
   if (strcmp(path, TRIPS_PATH) == 0) replayOffset[0] = 0;
   else if (strcmp(path, CHARGES_PATH) == 0) replayOffset[1] = 0;
@@ -218,21 +220,39 @@ static void rotateFile(const char* path, size_t limitBytes) {
                 path, (unsigned)size, (unsigned)kept);
 }
 
+static uint32_t histWriteFail = 0;
+
+uint32_t tripLogHistWriteFails() { return histWriteFail; }
+
 static void appendRecord(const char* path, size_t limitBytes, const char* line) {
-  File f = HISTFS.open(path, FILE_APPEND);
-  if (!f) {
-    Serial.printf("[log] cannot open %s\n", path);
-    return;
+  // Авто-сессии CAN забивают FAT быстрее, чем уходят на сервер, а раньше
+  // запись просто терялась: open() возвращал nullptr и поездка исчезала из
+  // истории навсегда, хотя /api/status показывал 0 поездок. Освобождаем
+  // место у CAN-логов и повторяем запись, прежде чем сдаться.
+  size_t need = strlen(line) + 1 + 128UL * 1024UL;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    canLoggerEnsureFree(need);
+    File f = HISTFS.open(path, FILE_APPEND);
+    if (f) {
+      size_t written = f.println(line);
+      f.close();
+      if (written >= strlen(line) + 1) {
+        if (strcmp(path, TRIPS_PATH) == 0) tripsCount++;
+        else if (strcmp(path, CLIMATE_PATH) == 0) climateCount++;
+        else chargesCount++;
+        rotateFile(path, limitBytes);
+        return;
+      }
+    }
+    // Место есть, но запись не идёт — возможно, FAT потерял кластеры.
+    // Пробуем восстановить один раз, иначе запись теряется безвозвратно.
+    if (attempt == 0 && canLoggerFreeBytes() < need) canLoggerRepairIfLost();
+    histWriteFail++;
+    Serial.printf("[log] cannot append to %s (try %d, free %u KB)\n",
+                  path, attempt + 1, (unsigned)(canLoggerFreeBytes() / 1024));
+    delay(30);
   }
-  size_t written = f.println(line);
-  f.close();
-  if (written < strlen(line) + 1) {
-    Serial.printf("[log] short write to %s: %u bytes\n", path, (unsigned)written);
-    return;
-  }
-  if (strcmp(path, TRIPS_PATH) == 0) tripsCount++;
-  else chargesCount++;
-  rotateFile(path, limitBytes);
+  Serial.printf("[log] HISTORY RECORD LOST: %s\n", path);
 }
 
 // One-time cleanup for phantom charge records created by the early EV-CAN
@@ -293,6 +313,13 @@ void tripLogInit() {
     return;
   }
   historyReady = true;
+  // Раздел мог остаться с потерянными кластерами (занят, а файлов нет) —
+  // тогда ни вытеснять, ни писать некуда. Восстанавливаем до первого чтения.
+  canLoggerRepairIfLost();
+  // Старые авто-сессии CAN могли занять весь раздел (выгрузка встала, а
+  // сессии копились). Возвращаем истории резерв сразу при загрузке, не
+  // дожидаясь первой записи — иначе первая же поездка теряется молча.
+  canLoggerEnsureFree(2560UL * 1024UL);
   tripsCount = fileLines(TRIPS_PATH);
   compactCharges();
   chargesCount = fileLines(CHARGES_PATH);
