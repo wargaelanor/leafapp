@@ -114,7 +114,11 @@ CREATE TABLE IF NOT EXISTS samples (
   payload TEXT NOT NULL,
   spd REAL,
   pack_kw REAL,
-  soc REAL
+  soc REAL,
+  soh REAL,
+  odo REAL,
+  amb REAL,
+  sim_kb REAL
 );
 CREATE INDEX IF NOT EXISTS samples_dev_ts ON samples(device_id, ts);
 CREATE TABLE IF NOT EXISTS events (
@@ -406,15 +410,15 @@ def _hist_cached(name, key, ttl, build):
     return value
 
 
-# Three numbers are read from nearly every sample by the history and stats
-# paths. Extracting them from the JSON payload in SQL costs ~30 us per row, and
-# a month of samples is a few hundred thousand rows: /api/stats took 11 s. They
-# are stored as real columns on insert, so those queries never parse JSON.
-SAMPLE_METRIC_KEYS = ("spd", "pack_kw", "soc")
+# The numbers every history and stats query needs. Extracting them from the
+# JSON payload in SQL costs ~30 us per row, and a month of samples is a few
+# hundred thousand rows: /api/stats took 5-15 s. They are stored as real
+# columns on insert, so those queries never parse JSON.
+SAMPLE_METRIC_KEYS = ("spd", "pack_kw", "soc", "soh", "odo", "amb", "sim_kb")
 
 
 def sample_metrics(data):
-    """(spd, pack_kw, soc) from a state dict, None where the key is absent."""
+    """Metric column values from a state dict, None where the key is absent."""
     out = []
     for key in SAMPLE_METRIC_KEYS:
         try:
@@ -426,11 +430,12 @@ def sample_metrics(data):
 
 def insert_sample(c, device_id, ts, payload_json, data=None):
     """Store one telemetry sample together with its metric columns."""
-    spd, pack_kw, soc = sample_metrics(data) if isinstance(data, dict) else (None, None, None)
+    values = sample_metrics(data) if isinstance(data, dict) else (None,) * len(SAMPLE_METRIC_KEYS)
+    cols = ", ".join(SAMPLE_METRIC_KEYS)
+    marks = ", ".join("?" * len(SAMPLE_METRIC_KEYS))
     c.execute(
-        "INSERT INTO samples(device_id, ts, payload, spd, pack_kw, soc)"
-        " VALUES(?,?,?,?,?,?)",
-        (device_id, ts, payload_json, spd, pack_kw, soc),
+        "INSERT INTO samples(device_id, ts, payload, " + cols + ") VALUES(?,?,?," + marks + ")",
+        (device_id, ts, payload_json) + values,
     )
 
 
@@ -2670,10 +2675,9 @@ class Api(BaseHTTPRequestHandler):
             # Device sync stores outdoor temperature in samples. Aggregate on
             # the server instead of sending thousands of raw readings to UI.
             ambient_days = c.execute(
-                "SELECT date(ts,'unixepoch','localtime') d, AVG(json_extract(payload,'$.amb')) amb "
+                "SELECT date(ts,'unixepoch','localtime') d, AVG(amb) amb "
                 "FROM samples WHERE device_id=? AND ts>=? "
-                "AND json_type(payload,'$.amb') IN ('integer','real') "
-                "AND json_extract(payload,'$.amb') BETWEEN -50 AND 60 "
+                "AND amb BETWEEN -50 AND 60 "
                 "GROUP BY d ORDER BY d",
                 (d["id"], max(since, now() - 90 * 86400)),
             ).fetchall()
@@ -2685,35 +2689,33 @@ class Api(BaseHTTPRequestHandler):
                     cycle_rows.append(item)
             # SOH changes slowly, but it is attached to every telemetry sample.
             # Returning all of them was 700 KB of JSON per stats call; keep the
-            # last value of each day instead.
+            # last value of each day instead. Done in SQL: MAX(ts) makes the
+            # bare `soh` column come from that same row.
             soh_rows = c.execute(
-                "SELECT ts, CAST(json_extract(payload,'$.soh') AS REAL) v "
-                "FROM samples WHERE device_id=? AND ts>=? "
-                "AND json_type(payload,'$.soh') IN ('integer','real')"
-                " AND CAST(json_extract(payload,'$.soh') AS REAL) > 0"
-                " ORDER BY ts",
+                "SELECT MAX(ts) ts, soh v FROM samples WHERE device_id=? AND ts>=?"
+                " AND soh > 0 GROUP BY ts/86400 ORDER BY ts",
                 (d["id"], since),
             ).fetchall()
             # Монотонные счётчики платы: разница первого и последнего значения
             # за период даёт пробег по одометру и трафик SIM за этот период.
             odo_first = c.execute(
-                "SELECT json_extract(payload,'$.odo') v FROM samples WHERE device_id=? AND ts>=? "
-                "AND json_type(payload,'$.odo') IN ('integer','real') ORDER BY ts LIMIT 1",
+                "SELECT odo v FROM samples WHERE device_id=? AND ts>=? AND odo IS NOT NULL"
+                " ORDER BY ts LIMIT 1",
                 (d["id"], since),
             ).fetchone()
             odo_last = c.execute(
-                "SELECT json_extract(payload,'$.odo') v FROM samples WHERE device_id=? AND ts>=? "
-                "AND json_type(payload,'$.odo') IN ('integer','real') ORDER BY ts DESC LIMIT 1",
+                "SELECT odo v FROM samples WHERE device_id=? AND ts>=? AND odo IS NOT NULL"
+                " ORDER BY ts DESC LIMIT 1",
                 (d["id"], since),
             ).fetchone()
             sim_first = c.execute(
-                "SELECT json_extract(payload,'$.sim_kb') v FROM samples WHERE device_id=? AND ts>=? "
-                "AND json_type(payload,'$.sim_kb') IN ('integer','real') ORDER BY ts LIMIT 1",
+                "SELECT sim_kb v FROM samples WHERE device_id=? AND ts>=? AND sim_kb IS NOT NULL"
+                " ORDER BY ts LIMIT 1",
                 (d["id"], since),
             ).fetchone()
             sim_last = c.execute(
-                "SELECT json_extract(payload,'$.sim_kb') v FROM samples WHERE device_id=? AND ts>=? "
-                "AND json_type(payload,'$.sim_kb') IN ('integer','real') ORDER BY ts DESC LIMIT 1",
+                "SELECT sim_kb v FROM samples WHERE device_id=? AND ts>=? AND sim_kb IS NOT NULL"
+                " ORDER BY ts DESC LIMIT 1",
                 (d["id"], since),
             ).fetchone()
             cfg = self.settings_all(c)
@@ -4190,7 +4192,7 @@ def backfill_sample_metrics(chunk: int = 50000) -> int:
     while True:
         with db_lock, db() as c:
             start = int((c.execute(
-                "SELECT value FROM app_settings WHERE key='samples_metrics_upto'"
+                "SELECT value FROM app_settings WHERE key='samples_metrics_upto_v2'"
             ).fetchone() or {"value": "0"})["value"] or 0)
             row = c.execute("SELECT MAX(id) AS m FROM samples WHERE id>?",
                             (start,)).fetchone()
@@ -4201,12 +4203,16 @@ def backfill_sample_metrics(chunk: int = 50000) -> int:
                 "UPDATE samples SET"
                 " spd=CAST(json_extract(payload,'$.spd') AS REAL),"
                 " pack_kw=CAST(json_extract(payload,'$.pack_kw') AS REAL),"
-                " soc=CAST(json_extract(payload,'$.soc') AS REAL)"
+                " soc=CAST(json_extract(payload,'$.soc') AS REAL),"
+                " soh=CAST(json_extract(payload,'$.soh') AS REAL),"
+                " odo=CAST(json_extract(payload,'$.odo') AS REAL),"
+                " amb=CAST(json_extract(payload,'$.amb') AS REAL),"
+                " sim_kb=CAST(json_extract(payload,'$.sim_kb') AS REAL)"
                 " WHERE id>? AND id<=?",
                 (start, upto),
             )
             c.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES(?,?)",
-                      ("samples_metrics_upto", str(upto)))
+                      ("samples_metrics_upto_v2", str(upto)))
             total += chunk
     return total
 

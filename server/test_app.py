@@ -105,8 +105,7 @@ class ApiContractTests(unittest.TestCase):
                 c.execute("INSERT INTO dev_sessions(device_id,kind,started_at,ended_at,"
                           "distance_km,energy_kwh,soc_start,soc_end) VALUES(?,?,?,?,?,?,?,?)",
                           (dev, kind, stamp - 100, stamp, km, km / 5 if km else 0, soc0, soc1))
-            c.execute("INSERT INTO samples(device_id,ts,payload) VALUES(?,?,?)",
-                      (dev, t - 5000, json.dumps({"amb": 12.5})))
+            app.insert_sample(c, dev, t - 5000, json.dumps({"amb": 12.5}), {"amb": 12.5})
         status, stats, _ = self.request("GET", "/api/stats?device=" + str(dev), headers=auth)
         self.assertEqual(status, 200)
         self.assertTrue(any(day["amb"] == 12.5 for day in stats["per_day"]))
