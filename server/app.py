@@ -111,7 +111,10 @@ CREATE TABLE IF NOT EXISTS samples (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   device_id INTEGER NOT NULL,
   ts INTEGER NOT NULL,
-  payload TEXT NOT NULL
+  payload TEXT NOT NULL,
+  spd REAL,
+  pack_kw REAL,
+  soc REAL
 );
 CREATE INDEX IF NOT EXISTS samples_dev_ts ON samples(device_id, ts);
 CREATE TABLE IF NOT EXISTS events (
@@ -401,6 +404,34 @@ def _hist_cached(name, key, ttl, build):
             _HIST_CACHE.clear()
         _HIST_CACHE[(name, key)] = (stamp, value)
     return value
+
+
+# Three numbers are read from nearly every sample by the history and stats
+# paths. Extracting them from the JSON payload in SQL costs ~30 us per row, and
+# a month of samples is a few hundred thousand rows: /api/stats took 11 s. They
+# are stored as real columns on insert, so those queries never parse JSON.
+SAMPLE_METRIC_KEYS = ("spd", "pack_kw", "soc")
+
+
+def sample_metrics(data):
+    """(spd, pack_kw, soc) from a state dict, None where the key is absent."""
+    out = []
+    for key in SAMPLE_METRIC_KEYS:
+        try:
+            out.append(float(data.get(key)))
+        except (AttributeError, TypeError, ValueError):
+            out.append(None)
+    return tuple(out)
+
+
+def insert_sample(c, device_id, ts, payload_json, data=None):
+    """Store one telemetry sample together with its metric columns."""
+    spd, pack_kw, soc = sample_metrics(data) if isinstance(data, dict) else (None, None, None)
+    c.execute(
+        "INSERT INTO samples(device_id, ts, payload, spd, pack_kw, soc)"
+        " VALUES(?,?,?,?,?,?)",
+        (device_id, ts, payload_json, spd, pack_kw, soc),
+    )
 
 
 def _bucket_since(since, size=300):
@@ -702,52 +733,20 @@ def reconstructed_charge_rows(c, device_id, since=0, until=None):
     key = (int(device_id), int(since))
 
     def build():
-        if _json1_ok(c):
-            # Only stationary samples can be a charge, and SQLite can extract
-            # the three numbers without Python touching the payload at all.
-            rows = c.execute(
-                "SELECT ts, CAST(json_extract(payload,'$.pack_kw') AS REAL) kw,"
-                " CAST(json_extract(payload,'$.soc') AS REAL) soc"
-                " FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
-                " AND CAST(json_extract(payload,'$.spd') AS REAL) <= 1.0"
-                " ORDER BY ts LIMIT 300000",
-                (device_id, since, until),
-            ).fetchall()
-            points = []
-            for r in rows:
-                kw = r["kw"]
-                soc = r["soc"]
-                if kw is None:
-                    continue
-                if soc is not None and soc < 0:
-                    soc = None
-                if kw <= -0.25:
-                    points.append((r["ts"], kw, soc))
-                elif soc is not None:
-                    points.append((r["ts"], None, soc))
-            return charge_runs_from_samples(points)
-
-        # Old SQLite without JSON1: parse payloads the slow way.
+        # Only stationary samples can be a charge. Reading the metric columns
+        # keeps a month of samples out of the JSON parser.
         rows = c.execute(
-            "SELECT ts,payload FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
-            " ORDER BY ts DESC LIMIT 300000",
+            "SELECT ts, pack_kw AS kw, soc FROM samples"
+            " WHERE device_id=? AND ts BETWEEN ? AND ? AND spd <= 1.0"
+            " ORDER BY ts LIMIT 300000",
             (device_id, since, until),
         ).fetchall()
-        rows.reverse()
         points = []
         for r in rows:
-            try:
-                p = json.loads(r["payload"])
-                kw = float(p.get("pack_kw"))
-                spd = float(p.get("spd"))
-            except (ValueError, TypeError, AttributeError):
+            kw = r["kw"]
+            soc = r["soc"]
+            if kw is None:
                 continue
-            if spd > 1.0:
-                continue
-            try:
-                soc = float(p.get("soc"))
-            except (ValueError, TypeError):
-                soc = None
             if soc is not None and soc < 0:
                 soc = None
             if kw <= -0.25:
@@ -771,54 +770,25 @@ def movement_windows(c, device_id, since=0, until=None):
     key = (int(device_id), int(since))
 
     def build():
-        if _json1_ok(c):
-            # A window is just a run of moving samples closer than TRIP_GAP_S;
-            # stationary samples only matter for that gap, so the grouping is
-            # the same and the payload strings never reach Python.
-            rows = c.execute(
-                "SELECT ts FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
-                " AND CAST(json_extract(payload,'$.spd') AS REAL) > 1.0"
-                " ORDER BY ts LIMIT 300000",
-                (device_id, since, until),
-            ).fetchall()
-            out = []
-            cur = None
-            for r in rows:
-                ts = r["ts"]
-                if cur is None:
-                    cur = [ts, ts]
-                elif ts - cur[1] > TRIP_GAP_S:
-                    out.append(cur)
-                    cur = [ts, ts]
-                else:
-                    cur[1] = ts
-            if cur:
-                out.append(cur)
-            return out
-
+        # `spd` is a real column filled on insert (see sample_metrics), so the
+        # grouping never parses a payload. Rows written before the column
+        # existed are backfilled at startup.
         rows = c.execute(
-            "SELECT ts,payload FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
-            " ORDER BY ts DESC LIMIT 300000",
+            "SELECT ts FROM samples WHERE device_id=? AND ts BETWEEN ? AND ?"
+            " AND spd > 1.0 ORDER BY ts LIMIT 300000",
             (device_id, since, until),
         ).fetchall()
-        rows.reverse()
         out = []
         cur = None
         for r in rows:
-            try:
-                spd = float(json.loads(r["payload"]).get("spd") or 0)
-            except (ValueError, TypeError, AttributeError):
-                continue
-            if spd > 1.0:
-                if cur is None or r["ts"] - cur[1] > TRIP_GAP_S:
-                    if cur:
-                        out.append(cur)
-                    cur = [r["ts"], r["ts"]]
-                else:
-                    cur[1] = r["ts"]
-            elif cur is not None and r["ts"] - cur[1] > TRIP_GAP_S:
+            ts = r["ts"]
+            if cur is None:
+                cur = [ts, ts]
+            elif ts - cur[1] > TRIP_GAP_S:
                 out.append(cur)
-                cur = None
+                cur = [ts, ts]
+            else:
+                cur[1] = ts
         if cur:
             out.append(cur)
         return out
@@ -935,6 +905,11 @@ def init_db() -> None:
                               (value * 1000.0, json.dumps(meta, ensure_ascii=False), r["id"]))
             c.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES(?,?)",
                       ("phone_energy_units_fixed", "1"))
+        # Metric columns for the history/stats queries (see sample_metrics).
+        sample_cols = [r[1] for r in c.execute("PRAGMA table_info(samples)").fetchall()]
+        for name in SAMPLE_METRIC_KEYS:
+            if name not in sample_cols:
+                c.execute("ALTER TABLE samples ADD COLUMN %s REAL" % name)
         cols = [r[1] for r in c.execute("PRAGMA table_info(devices)").fetchall()]
         if "config_json" not in cols:
             c.execute("ALTER TABLE devices ADD COLUMN config_json TEXT")
@@ -2000,8 +1975,8 @@ class Api(BaseHTTPRequestHandler):
                     continue
                 payload = json.dumps({"soc": soc, "pack_kw": kw, "batt": batt,
                                       "spd": spd, "hist": True}, ensure_ascii=False)
-                c.execute("INSERT INTO samples(device_id, ts, payload) VALUES(?,?,?)",
-                          (dev["id"], ts, payload))
+                insert_sample(c, dev["id"], ts, payload,
+                              {"soc": soc, "pack_kw": kw, "spd": spd})
                 added += 1
         return self.json(200, {"ok": True, "added": added})
 
@@ -2108,8 +2083,7 @@ class Api(BaseHTTPRequestHandler):
                 "SELECT ts FROM samples WHERE device_id=? ORDER BY ts DESC LIMIT 1", (dev["id"],)
             ).fetchone()
             if not last or ts - last["ts"] >= 5:
-                c.execute("INSERT INTO samples(device_id, ts, payload) VALUES(?,?,?)",
-                          (dev["id"], ts, state_json))
+                insert_sample(c, dev["id"], ts, state_json, data)
             for aid in acks[:8]:
                 try:
                     c.execute("UPDATE commands SET status='done', acked_at=? WHERE id=? AND device_id=? AND status IN ('queued','delivered')",
@@ -2200,10 +2174,7 @@ class Api(BaseHTTPRequestHandler):
                 "UPDATE devices SET state_json=?, state_ts=?, last_seen=?, bus_age_s=? WHERE id=?",
                 (json.dumps(data, ensure_ascii=False), ts, now(), data.get("bus_age_s"), dev["id"]),
             )
-            c.execute(
-                "INSERT INTO samples(device_id, ts, payload) VALUES(?,?,?)",
-                (dev["id"], ts, json.dumps(data, ensure_ascii=False)),
-            )
+            insert_sample(c, dev["id"], ts, json.dumps(data, ensure_ascii=False), data)
         self.json(200, {"ok": True})
 
     def device_session(self):
@@ -2656,7 +2627,14 @@ class Api(BaseHTTPRequestHandler):
                 "ORDER BY COALESCE(ended_at,started_at) DESC LIMIT 2000",
                 (d["id"], window_from),
             ).fetchall()
-            all_rows = augment_rows_with_samples(c, all_rows, d["id"], since, now() + 300)
+            # "All time" used to mean since=0 for the sample scan as well: the
+            # movement/charge reconstruction walked every sample ever stored.
+            # Bound it by the oldest session in the window instead.
+            sample_since = since
+            if not sample_since and all_rows:
+                sample_since = min(int(r["started_at"] or r["ended_at"] or 0)
+                                   for r in all_rows)
+            all_rows = augment_rows_with_samples(c, all_rows, d["id"], sample_since, now() + 300)
             canonical = canonical_sessions(all_rows)
             in_range = [r for r in canonical
                         if int(r["ended_at"] or r["started_at"] or 0) >= since]
@@ -4201,9 +4179,45 @@ class QuietHTTPServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def backfill_sample_metrics(chunk: int = 50000) -> int:
+    """Fill spd/pack_kw/soc on rows written before those columns existed.
+
+    Done in SQL, not Python: a month of samples parses in a second or two and
+    the marker keeps it to one pass. Runs before the port opens, so no request
+    can observe half-filled columns.
+    """
+    total = 0
+    while True:
+        with db_lock, db() as c:
+            start = int((c.execute(
+                "SELECT value FROM app_settings WHERE key='samples_metrics_upto'"
+            ).fetchone() or {"value": "0"})["value"] or 0)
+            row = c.execute("SELECT MAX(id) AS m FROM samples WHERE id>?",
+                            (start,)).fetchone()
+            if not row or not row["m"]:
+                return total
+            upto = int(row["m"])
+            c.execute(
+                "UPDATE samples SET"
+                " spd=CAST(json_extract(payload,'$.spd') AS REAL),"
+                " pack_kw=CAST(json_extract(payload,'$.pack_kw') AS REAL),"
+                " soc=CAST(json_extract(payload,'$.soc') AS REAL)"
+                " WHERE id>? AND id<=?",
+                (start, upto),
+            )
+            c.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES(?,?)",
+                      ("samples_metrics_upto", str(upto)))
+            total += chunk
+    return total
+
+
 def main():
     init_db()
     fw_prune()
+    try:
+        backfill_sample_metrics()
+    except Exception as exc:  # noqa: BLE001
+        print("samples backfill failed:", repr(exc), flush=True)
     threading.Thread(target=scheduler_loop, daemon=True).start()
     threading.Thread(target=connectivity_log_loop, daemon=True).start()
     threading.Thread(target=samples_cleanup, daemon=True).start()

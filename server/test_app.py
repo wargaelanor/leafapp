@@ -641,9 +641,12 @@ class ApiContractTests(unittest.TestCase):
             for ts, spd, soc in ((t - 7150, 60, 81), (t - 7100, 55, -1),
                                  (t - 7050, 50, 83), (t - 1810, 80, 97),
                                  (t - 1500, 60, 90), (t - 1250, 20, 83)):
+                # Metric columns are what the history queries read now; the
+                # server fills them on insert (app.insert_sample).
                 c.execute(
-                    "INSERT INTO samples(device_id,ts,payload) VALUES(?,?,?)",
-                    (did, ts, json.dumps({"spd": spd, "soc": soc})),
+                    "INSERT INTO samples(device_id,ts,payload,spd,pack_kw,soc)"
+                    " VALUES(?,?,?,?,?,?)",
+                    (did, ts, json.dumps({"spd": spd, "soc": soc}), spd, None, soc),
                 )
 
         auth = {"Cookie": "leaf_session=trip-dedup-cookie"}
@@ -683,6 +686,28 @@ class ApiContractTests(unittest.TestCase):
         self.assertNotIn("РџСЂ", text)
         status, _, _ = self.request("GET", "/static/../app.py")
         self.assertEqual(status, 404)
+
+    def test_legacy_samples_get_metric_columns_backfilled(self):
+        """Rows written before spd/pack_kw/soc existed must not vanish."""
+        t = app.now()
+        with app.db_lock, app.db() as c:
+            c.execute("INSERT INTO users(username,pass_hash,role,created_at) VALUES(?,?,?,?)",
+                      ("legacy-owner", app.hash_password("test-password"), "owner", t))
+            uid = c.execute("SELECT id FROM users WHERE username='legacy-owner'").fetchone()[0]
+            dev = c.execute("INSERT INTO devices(serial,login,device_token,owner_id,status,created_at)"
+                            " VALUES(?,?,?,?,?,?)",
+                            ("legacy-board", "legacy-board", "legacy-token", uid, "active", t)
+                            ).lastrowid
+            # Old-style row: payload only, metric columns left NULL.
+            c.execute("INSERT INTO samples(device_id,ts,payload) VALUES(?,?,?)",
+                      (dev, t - 600, json.dumps({"spd": 42.0, "pack_kw": -12.0, "soc": 55})))
+        app.backfill_sample_metrics()
+        with app.db_lock, app.db() as c:
+            row = c.execute("SELECT spd,pack_kw,soc FROM samples WHERE device_id=?"
+                            " ORDER BY id DESC LIMIT 1", (dev,)).fetchone()
+        self.assertAlmostEqual(row["spd"], 42.0)
+        self.assertAlmostEqual(row["pack_kw"], -12.0)
+        self.assertAlmostEqual(row["soc"], 55.0)
 
     def test_fw_prune_keeps_two_per_board(self):
         """Old images must not pile up: newest two per board only."""
