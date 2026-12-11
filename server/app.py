@@ -875,6 +875,48 @@ def augment_rows_with_samples(c, rows, device_id, since=0, until=None):
     return reconstructed_charge_rows(c, device_id, since, until) + rows
 
 
+def daily_metrics(c, device_id, since=0):
+    """Per-day temperature/SOH plus period odometer and SIM counters.
+
+    All of it is a pure function of (device, window), and the window is what
+    the user picks in the UI, so the result is cached for two minutes: repeat
+    views of the same period do not rescan the samples at all.
+    """
+    since = _bucket_since(since)
+    key = (int(device_id), int(since))
+
+    def build():
+        ambient = c.execute(
+            "SELECT date(ts,'unixepoch','localtime') d, AVG(amb) amb "
+            "FROM samples WHERE device_id=? AND ts>=? AND amb BETWEEN -50 AND 60 "
+            "GROUP BY d ORDER BY d",
+            (device_id, max(since, now() - 90 * 86400)),
+        ).fetchall()
+        # SOH changes slowly but is attached to every sample: keep the last
+        # value of each day. MAX(ts) makes the bare `soh` come from that row.
+        soh = c.execute(
+            "SELECT MAX(ts) ts, soh v FROM samples WHERE device_id=? AND ts>=?"
+            " AND soh > 0 GROUP BY ts/86400 ORDER BY ts",
+            (device_id, since),
+        ).fetchall()
+        # Monotonic board counters: first/last in the window give the odometer
+        # distance and the SIM traffic for the period.
+        def edge(column, desc):
+            sql = ("SELECT %s v FROM samples WHERE device_id=? AND ts>=? AND %s IS NOT NULL"
+                   " ORDER BY ts %s LIMIT 1" % (column, column, "DESC" if desc else ""))
+            return c.execute(sql, (device_id, since)).fetchone()
+        return {
+            "ambient": ambient,
+            "soh": soh,
+            "odo_first": edge("odo", False),
+            "odo_last": edge("odo", True),
+            "sim_first": edge("sim_kb", False),
+            "sim_last": edge("sim_kb", True),
+        }
+
+    return _hist_cached("daily", key, 120, build)
+
+
 def init_db() -> None:
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
     with db_lock, db() as c:
@@ -915,6 +957,11 @@ def init_db() -> None:
         for name in SAMPLE_METRIC_KEYS:
             if name not in sample_cols:
                 c.execute("ALTER TABLE samples ADD COLUMN %s REAL" % name)
+        # Covering index: the stats queries read only these columns, and without
+        # it every row read also pulls its payload page — a month of samples then
+        # took seconds even after the JSON parsing was gone.
+        c.execute("CREATE INDEX IF NOT EXISTS samples_metrics ON samples(device_id, ts, "
+                  + ", ".join(SAMPLE_METRIC_KEYS) + ")")
         cols = [r[1] for r in c.execute("PRAGMA table_info(devices)").fetchall()]
         if "config_json" not in cols:
             c.execute("ALTER TABLE devices ADD COLUMN config_json TEXT")
@@ -2672,52 +2719,22 @@ class Api(BaseHTTPRequestHandler):
                 agg["km"] += float(r["distance_km"] or 0)
                 agg["kwh"] += float(r["energy_kwh"] or 0)
             per_day = [dict(d=day, **agg) for day, agg in sorted(per_day_map.items())]
-            # Device sync stores outdoor temperature in samples. Aggregate on
-            # the server instead of sending thousands of raw readings to UI.
-            ambient_days = c.execute(
-                "SELECT date(ts,'unixepoch','localtime') d, AVG(amb) amb "
-                "FROM samples WHERE device_id=? AND ts>=? "
-                "AND amb BETWEEN -50 AND 60 "
-                "GROUP BY d ORDER BY d",
-                (d["id"], max(since, now() - 90 * 86400)),
-            ).fetchall()
+            # Device sync stores outdoor temperature in samples, and SOH/odometer/
+            # SIM are attached to every sample. One cached helper answers all of
+            # them from the metric columns (see daily_metrics).
+            day_metrics = daily_metrics(c, d["id"], since)
+            ambient_days = day_metrics["ambient"]
             cycle_rows = []
             for r in canonical:
                 if r["kind"] in ("trip", "charge") and (r["ended_at"] or r["started_at"]):
                     item = dict(r)
                     item["ts"] = int(r["ended_at"] or r["started_at"])
                     cycle_rows.append(item)
-            # SOH changes slowly, but it is attached to every telemetry sample.
-            # Returning all of them was 700 KB of JSON per stats call; keep the
-            # last value of each day instead. Done in SQL: MAX(ts) makes the
-            # bare `soh` column come from that same row.
-            soh_rows = c.execute(
-                "SELECT MAX(ts) ts, soh v FROM samples WHERE device_id=? AND ts>=?"
-                " AND soh > 0 GROUP BY ts/86400 ORDER BY ts",
-                (d["id"], since),
-            ).fetchall()
-            # Монотонные счётчики платы: разница первого и последнего значения
-            # за период даёт пробег по одометру и трафик SIM за этот период.
-            odo_first = c.execute(
-                "SELECT odo v FROM samples WHERE device_id=? AND ts>=? AND odo IS NOT NULL"
-                " ORDER BY ts LIMIT 1",
-                (d["id"], since),
-            ).fetchone()
-            odo_last = c.execute(
-                "SELECT odo v FROM samples WHERE device_id=? AND ts>=? AND odo IS NOT NULL"
-                " ORDER BY ts DESC LIMIT 1",
-                (d["id"], since),
-            ).fetchone()
-            sim_first = c.execute(
-                "SELECT sim_kb v FROM samples WHERE device_id=? AND ts>=? AND sim_kb IS NOT NULL"
-                " ORDER BY ts LIMIT 1",
-                (d["id"], since),
-            ).fetchone()
-            sim_last = c.execute(
-                "SELECT sim_kb v FROM samples WHERE device_id=? AND ts>=? AND sim_kb IS NOT NULL"
-                " ORDER BY ts DESC LIMIT 1",
-                (d["id"], since),
-            ).fetchone()
+            soh_rows = day_metrics["soh"]
+            odo_first = day_metrics["odo_first"]
+            odo_last = day_metrics["odo_last"]
+            sim_first = day_metrics["sim_first"]
+            sim_last = day_metrics["sim_last"]
             cfg = self.settings_all(c)
             maint = c.execute(
                 "SELECT * FROM maintenance WHERE device_id=? AND done_at IS NULL ORDER BY due_km",
