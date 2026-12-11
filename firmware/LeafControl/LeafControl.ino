@@ -28,11 +28,11 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.178"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: same history/tariff/VIN fixes as 2can 243, SIM800 build"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.179"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: 2can 244 fixes, GPRS bearer check before every HTTP request"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.243"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: cell spread + gear/VIN in status, tariff saves, history kept"
+#define LEAF_FIRMWARE_VERSION "FR-2can.244"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: cell spread + gear/VIN, tariff saves, GPRS bearer check, history kept"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).

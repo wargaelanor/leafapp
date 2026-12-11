@@ -352,6 +352,32 @@ bool hwHttp(int method, const char* url, const char* body, String& response, int
   // друг другу на одном UART.
   if (httpBusy) { Serial.println("[http] busy"); return false; }
   httpBusy = true;
+  // A bearer that lost its address still answers HTTPINIT with OK, and then
+  // every HTTPACTION fails with 601 (network error). That produced a stream of
+  // failed syncs while the board looked "registered". Verify the data path and
+  // reopen it before spending a request.
+  {
+    String bearer;
+    String bearerIp;
+    bool up = commandOk("AT+SAPBR=2,1", 4000, &bearer) && parseBearerIp(bearer, bearerIp);
+    if (!up) {
+      Serial.println("[http] bearer has no address, reopening");
+      commandOk("AT+SAPBR=3,1,\"CONTYPE\",\"GPRS\"", 2000);
+      String apn = savedApn.length() ? savedApn : String("internet.beeline.ru");
+      commandOk("AT+SAPBR=3,1,\"APN\",\"" + apn + "\"", 2000);
+      commandOk("AT+SAPBR=1,1", 45000);
+      for (uint8_t attempt = 0; attempt < 3 && !up; attempt++) {
+        if (attempt) delay(2000);
+        up = commandOk("AT+SAPBR=2,1", 8000, &bearer) && parseBearerIp(bearer, bearerIp);
+      }
+      if (!up) {
+        Serial.println("[http] bearer still down, request skipped");
+        httpBusy = false;
+        return false;
+      }
+      Serial.printf("[http] bearer restored (%s)\n", bearerIp.c_str());
+    }
+  }
   if (!httpInit()) {
     httpBusy = false;
     Serial.println("[http] init failed");
