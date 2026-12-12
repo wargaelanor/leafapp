@@ -356,7 +356,9 @@ void serverNoteWifiAlive() {
 unsigned long serverWifiIdleMs() {
   // millis() | 1 давало millis()+1 и разницу в минус (4294967 s), из-за чего
   // сторож срабатывал на ровном месте. Считаем по отдельному признаку.
-  if (!wifiOkSeen) return millis();
+  // Пока ни одного ответа не было, возраст неизвестен: возвращаем 0, иначе
+  // сторож принимал первые минуты после загрузки за «зависший» канал.
+  if (!wifiOkSeen) return 0;
   return millis() - wifiOkMs;
 }
 

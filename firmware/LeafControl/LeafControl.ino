@@ -28,15 +28,24 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.179"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: 2can 244 fixes, GPRS bearer check before every HTTP request"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.180"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: no self-inflicted Wi-Fi drops, crash breadcrumb, GPRS bearer check"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.244"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: cell spread + gear/VIN, tariff saves, GPRS bearer check, history kept"
+#define LEAF_FIRMWARE_VERSION "FR-2can.245"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: Wi-Fi no longer dropped on server outages, gateway probe, crash breadcrumb"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
 const char* leafFwVersion = LEAF_FIRMWARE_VERSION;
+
+// The Arduino core creates loopTask with 8 KB of stack (main.cpp, weak
+// getArduinoLoopTaskStackSize). handleApiStatus alone puts a 3.8 KB JSON buffer
+// on that stack and the web server plus TCP callbacks stack on top, so a long
+// uptime ended in "Guru Meditation: Unhandled debug exception" on core 1 — a
+// corrupted return address, i.e. a stack overflow. Overriding the weak
+// accessor is the only place the core reads it, so this raises the loop task
+// to 16 KB for every build (the -D flag does not reach the prebuilt core).
+size_t getArduinoLoopTaskStackSize(void) { return 16384; }
 
 WebServer server(80);
 
@@ -146,6 +155,47 @@ static unsigned long wifiStaDownSinceMs = 0;
 static uint32_t wifiDropCount = 0;
 static int wifiDropReason = 0;
 static unsigned long wifiStatsSavedMs = 0;
+// A deliberate WiFi.disconnect() (profile switch, radio restart, watchdog) also
+// produces ARDUINO_EVENT_WIFI_STA_DISCONNECTED with reason 8 (ASSOC_LEAVE).
+// Counting those as "drops" turned the number into noise: 32 000 of them were
+// our own re-associations, not real link losses.
+static bool wifiSelfDisconnect = false;
+static unsigned long wifiSelfDisconnectMs = 0;
+static uint32_t wifiKicks = 0;          // deliberate re-associations this boot
+static uint32_t wifiGatewayFails = 0;   // "connected" but the gateway is silent
+static unsigned long wifiLastGatewayProbeMs = 0;
+
+// Крэш-«хлебная крошка»: номер участка loop(), который выполнялся последним.
+// RTC-память переживает панику, поэтому после перезагрузки видно, где плата
+// упала, даже когда нет доступа к serial. Отдаётся как crash_phase.
+RTC_DATA_ATTR static uint8_t crashPhase = 0;
+static uint8_t crashPhaseAtBoot = 0;
+static const char* crashPhaseName(uint8_t phase) {
+  switch (phase) {
+    case 1: return "web";
+    case 2: return "settings";
+    case 3: return "modem";
+    case 4: return "ota";
+    case 5: return "can-bus";
+    case 6: return "can-rx";
+    case 7: return "evcan";
+    case 8: return "bms";
+    case 9: return "vin";
+    case 10: return "uds";
+    case 11: return "triplog";
+    case 12: return "canlog";
+    case 13: return "sequence";
+    case 14: return "hvac";
+    case 15: return "wifi";
+    case 16: return "server";
+    case 17: return "commands";
+    case 18: return "serial";
+    case 19: return "publish";
+    case 20: return "chargelimit";
+    case 21: return "sleep";
+    default: return "";
+  }
+}
 
 static void loadWifiStats() {
   Preferences prefs;
@@ -153,7 +203,21 @@ static void loadWifiStats() {
   wifiDropCount = prefs.getULong("drops", 0);
   // Код причины храним как unsigned short: 300 (сторож) в char не влезает.
   wifiDropReason = (int)prefs.getUShort("reason", 0);
+  bool v2 = prefs.getBool("dropsv2", false);
   prefs.end();
+  // Старый счётчик включал наши собственные переподключения (32 000+ «отвалов»
+  // при живом канале). Один раз обнуляем его, чтобы число снова что-то значило.
+  if (!v2) {
+    wifiDropCount = 0;
+    wifiDropReason = 0;
+    Preferences w;
+    if (w.begin("leafwifi", false)) {
+      w.putULong("drops", 0);
+      w.putUShort("reason", 0);
+      w.putBool("dropsv2", true);
+      w.end();
+    }
+  }
 }
 
 static void saveWifiStats() {
@@ -246,6 +310,10 @@ static void reconcileApChannel() {
   if (WiFi.status() != WL_CONNECTED) return;
   if ((WiFi.getMode() & WIFI_AP) == 0) return;
   if (strlen(getApSSID()) == 0) return;
+  // Moving the AP re-tunes the single radio (softAP() with a new channel), and
+  // that can drop the STA. With a phone on the AP the move is worse than a
+  // mismatched channel, so leave both alone until that client is gone.
+  if (WiFi.softAPgetStationNum() > 0) return;
   uint8_t want = (uint8_t)WiFi.channel();
   if (want < 1 || want > 13) return;
   if (apChannelInUse == want) return;
@@ -1172,6 +1240,7 @@ void handleApiStatus() {
     "\"wifi_status\":%d,\"wifi_rssi\":%d,\"wifi_profile\":%u,\"wifi_disconnect\":%d,"
     "\"wifi_down_s\":%lu,"
     "\"wifi_drops\":%lu,\"wifi_drop_reason\":%d,\"wifi_ch\":%d,"
+    "\"wifi_kicks\":%lu,\"wifi_gw_fails\":%lu,\"crash_phase\":%u,\"crash_at\":\"%s\","
     "\"ap_ch\":%u,\"wifi_mode\":%d,"
     "\"ap_clients\":%u,"
     "\"trips\":%u,\"charges\":%u,\"driving\":%d,\"fs_free\":%lu,\"fs_total\":%lu,\"fs_repaired\":%d,\"hist_fail\":%lu,"
@@ -1224,6 +1293,8 @@ void handleApiStatus() {
     (unsigned int)(currentWifiProfile + 1), lastWifiDisconnectReason,
     (unsigned long)(wifiStaDownSinceMs ? (millis() - wifiStaDownSinceMs) / 1000UL : 0UL),
     (unsigned long)wifiDropCount, wifiDropReason, (int)staChannelOr1(),
+    (unsigned long)wifiKicks, (unsigned long)wifiGatewayFails,
+    (unsigned)crashPhaseAtBoot, crashPhaseName(crashPhaseAtBoot),
     (unsigned)apChannelInUse, (int)WiFi.getMode(),
     (unsigned)WiFi.softAPgetStationNum(),
     (unsigned)tripLogTripsCount(), (unsigned)tripLogChargesCount(),
@@ -2888,7 +2959,11 @@ static void connectWifiProfile(bool rotateProfile = false) {
   // Рвём ассоциацию только если она реально застряла (не CONNECTED и не в
   // процессе): иначе мы собственными руками отменяем автопереподключение.
   wl_status_t st = (wl_status_t)WiFi.status();
-  if (st == WL_CONNECTED || st == WL_IDLE_STATUS) WiFi.disconnect(false, false);
+  if (st == WL_CONNECTED || st == WL_IDLE_STATUS) {
+    wifiSelfDisconnect = true;
+    wifiSelfDisconnectMs = millis();
+    WiFi.disconnect(false, false);
+  }
   WiFi.begin(wifiProfileSsid(currentWifiProfile), wifiProfilePassword(currentWifiProfile));
 }
 
@@ -2896,6 +2971,9 @@ static void connectWifiProfile(bool rotateProfile = false) {
 // Заодно проверка восстановления, когда сеть «моргнула».
 void wifiForceReconnect() {
   Serial.println("Wi-Fi: forced re-association");
+  wifiKicks++;
+  wifiSelfDisconnect = true;
+  wifiSelfDisconnectMs = millis();
   WiFi.disconnect(false, false);
   delay(400);
   connectWifiProfile();
@@ -2933,6 +3011,8 @@ void applyNetworkSettingsNow() {
   // changed. Editing an unused slot must not drop a live connection.
   if (!wifiStaEnabled()) {
     if (WiFi.status() == WL_CONNECTED) {
+      wifiSelfDisconnect = true;
+      wifiSelfDisconnectMs = millis();
       WiFi.disconnect(false, false);
       Serial.println("WiFi: no saved network left, association stopped");
     }
@@ -3049,6 +3129,8 @@ void manageWiFi() {
         if (apDnsActive) apDnsStop();
         if (mdnsUp) stopMdnsServices();
         captivePortalActive = false;
+        wifiSelfDisconnect = true;
+        wifiSelfDisconnectMs = millis();
         WiFi.disconnect(true, false);
         WiFi.mode(WIFI_OFF);
         delay(300);
@@ -3116,19 +3198,42 @@ void manageWiFi() {
   }
 
   // --- сторож «тихого» зависания Wi-Fi --------------------------------------
-  // Бывает так: драйвер считает, что соединение есть (WL_CONNECTED), а данные не
-  // ходят. Обычная ветка восстановления выше смотрит только на WiFi.status() и
-  // молчит, поэтому плата пропадает из сети до перезагрузки. Здесь следим за
-  // фактическими успешными ответами сервера по Wi-Fi.
+  // Драйвер умеет залипнуть в состоянии WL_CONNECTED без данных, и тогда обычная
+  // ветка восстановления выше молчит. Раньше сторож смотрел на возраст ответа
+  // СЕРВЕРА и потому рвал исправный Wi-Fi каждый раз, когда сервер перезапускали
+  // или он просто тормозил: плата отваливалась от домашней сети из-за чужой
+  // проблемы. Теперь поводом может быть только сеть: сначала проверяем, отвечает
+  // ли шлюз, и лишь если молчит и он — перезапускаем радио.
   if (WiFi.status() == WL_CONNECTED) {
     lastWifiRssiDbm = WiFi.RSSI();
     static unsigned long lastKickMs = 0;
     static uint8_t deadSteps = 0;
     unsigned long idle = serverWifiIdleMs();
-    if (idle > 120000UL && currentTime - lastKickMs > 60000UL) {
+    if (idle > 180000UL && currentTime - lastKickMs > 60000UL) {
       lastKickMs = currentTime;
-      if (++deadSteps > 2) {
-        Serial.println("WiFi: data path dead for 3 min, restarting the radio");
+      bool gwOk = true;
+      if (currentTime - wifiLastGatewayProbeMs > 5000UL) {
+        wifiLastGatewayProbeMs = currentTime;
+        IPAddress gw = WiFi.gatewayIP();
+        gwOk = false;
+        if ((uint32_t)gw != 0) {
+          WiFiClient probe;
+          // DNS (53) or the router's web UI (80) is almost always open; if
+          // neither accepts a connection the LAN path itself is gone.
+          if (probe.connect(gw, 53, 700) || probe.connect(gw, 80, 700)) gwOk = true;
+          probe.stop();
+        }
+        if (!gwOk) wifiGatewayFails++;
+      }
+      if (gwOk) {
+        // The network is fine; the server is not our business here. Reset the
+        // counter so a later real stall starts from a clean slate.
+        deadSteps = 0;
+      } else if (++deadSteps > 2) {
+        Serial.println("WiFi: gateway silent for 3 checks, restarting the radio");
+        wifiKicks++;
+        wifiSelfDisconnect = true;
+        wifiSelfDisconnectMs = millis();
         WiFi.disconnect(true, false);
         delay(300);
         WiFi.mode(strlen(getApSSID()) > 0 ? WIFI_AP_STA : WIFI_STA);
@@ -3136,12 +3241,10 @@ void manageWiFi() {
         if ((WiFi.getMode() & WIFI_AP) != 0) startSoftAp();
         connectWifiProfile();
         deadSteps = 0;
-      } else {
-        Serial.printf("WiFi: connected but no data for %lu s, re-associating\n",
+      } else if (deadSteps == 1) {
+        Serial.printf("WiFi: gateway does not answer (server idle %lu s), re-associating\n",
                       idle / 1000UL);
-        wifiDropReason = 300;     // 300 — наш сторож, не код драйвера
-        wifiDropCount++;
-        saveWifiStats();
+        wifiKicks++;
         wifiForceReconnect();
       }
     } else if (idle < 30000UL) {
@@ -3151,11 +3254,17 @@ void manageWiFi() {
 }
 
 void wifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
-  Serial.printf("[WiFi-event] event=%d\n", (int)event);
   if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
     lastWifiDisconnectReason = (int)info.wifi_sta_disconnected.reason;
     Serial.printf("  STA disconnected, reason=%d, last RSSI=%d dBm\n",
                   (int)info.wifi_sta_disconnected.reason, (int)lastWifiRssiDbm);
+    // Our own teardown must not be booked as a fault. The flag is only trusted
+    // for a few seconds, otherwise a lost event would swallow a real drop.
+    if (wifiSelfDisconnect && millis() - wifiSelfDisconnectMs < 5000UL) {
+      wifiSelfDisconnect = false;
+      return;
+    }
+    wifiSelfDisconnect = false;
     // Учитываем каждый отвал и пишем в NVS не чаще раза в 10 с: обработчик
     // зовётся из задачи Wi-Fi, лишние записи во флеш там ни к чему.
     wifiDropReason = lastWifiDisconnectReason;
@@ -3232,6 +3341,9 @@ static void handleServerCommand(const char* name, const char* argsJson) {
 
 void setup() {
   Serial.begin(115200);
+  // The phase recorded before the last reset says where a panic happened.
+  crashPhaseAtBoot = crashPhase;
+  crashPhase = 0;
   loadSoftwareRestart();
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL) && (BOARD_HAS_MODEM == 0)
   // CAN is wired to the SIM800 UART pins in this profile; keep the modem off.
@@ -3558,6 +3670,7 @@ void loop() {
     delay(100);
     ESP.restart();
   }
+  crashPhase = 1;
   server.handleClient();
   // No DNS polling: AsyncUDP delivers queries through its own callback.
   // Settings changed by the server arrive in the network task, which never
@@ -3567,6 +3680,7 @@ void loop() {
     cfgRadioClear();
     applyNetworkSettingsNow();
   }
+  crashPhase = 3;
   modemTick();
   simTrafficTick();
   if (wifiEnabled && WiFi.status() == WL_CONNECTED) {
@@ -3574,13 +3688,16 @@ void loop() {
     if (arduinoOtaBegun) ArduinoOTA.handle();
   }
   if (!otaInProgress) {
+    crashPhase = 5;
     canMaintainBus();
     readAndHandleCANMessage();
     manageEvCAN();
+    crashPhase = 8;
     manageBmsDiagnostics(millis());
     manageVinQuery(millis());
     manageVinObdProbe(millis());
     manageUdsTier1(millis());
+    crashPhase = 11;
     tripLogTick();
     // CAN-сессии для разбора: пишутся, пока машина живёт (поездка, климат,
     // зарядка) и ещё 5 минут после; затем уходят на сервер и удаляются.
@@ -3592,6 +3709,7 @@ void loop() {
     // clients stayed on "no" through whole charges when the gateway slept.
     // When the CAR-CAN flag is active it drives the publishing itself (with
     // the detailed states); only fill the gap when it is silent.
+    crashPhase = 13;
     CanSeqResult seqRes = manageCANSequence(millis());
     if (seqRes == CanSeqResult::WAKE_SUCCESS) {
         Serial.println("### Car is awake! ###");
@@ -3646,9 +3764,11 @@ void loop() {
     manageHvacSessionKeepalive(millis(), hvacTimerEndsMs != 0);
   }
   hvacOnFrameTick();
+  crashPhase = 15;
   manageWiFi();
   // Связь с собственным сервером: состояние, очередь команд, история.
   if (!otaInProgress && getRemoteTransport() == RemoteTransport::SERVER) {
+    crashPhase = 16;
     serverApiTick();          // один раз поднимает сетевой поток
   }
   // Команды с сервера исполняются здесь, в основном цикле: CAN, веб-сервер и
@@ -3656,6 +3776,7 @@ void loop() {
   serverApiCommandPump();
   processSerialInput();
   managePendingPublishes();
+  crashPhase = 20;
   manageChargeLimit();
 
   // --- Power save: deep sleep after idle period ---
