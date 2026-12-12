@@ -28,11 +28,11 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.184"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: driver auto-reconnect off, clean re-association"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.185"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: plain LAN path when TLS cannot fit in RAM"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.249"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: driver auto-reconnect off, clean re-association"
+#define LEAF_FIRMWARE_VERSION "FR-2can.250"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: driver auto-reconnect off, clean re-association, LAN fallback"
 #endif
 
 // Р”РѕСЃС‚СѓРї Рє РІРµСЂСЃРёРё РёР· РґСЂСѓРіРёС… РјРѕРґСѓР»РµР№ (serverApi.cpp).

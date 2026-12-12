@@ -365,18 +365,30 @@ unsigned long serverWifiIdleMs() {
 // Домашний ли сейчас путь (тот же /24, что и LEAF_LAN_BASE, plain-порт жив).
 // Возвращает true, только если base настроен на HTTPS-домен: иначе пользователь
 // уже выбрал явный адрес (например LAN-сервер), и перекрывать его нельзя.
-static bool lanPathActive() {
-  if (!cfgLan[0]) return false;
-  if (strncmp(cfgBase, "https://", 8) != 0) return false;
-  if ((long)(millis() - lanPauseUntil) < 0) return false;
-  char hbuf[64];
+// Пауза после трёх отказов действует, пока TLS вообще возможен на этой плате.
+// Без PSRAM (T-Call) рукопожатию нужно ~48 КБ одним куском, а свободный heap
+// фрагментирован до 36 КБ: TLS там не поднимется никогда, и пауза оставляла
+// плату без связи на 10 минут подряд. В этом случае LAN-путь не паузится.
+// Находится ли настроенный LAN-адрес сервера в той же подсети, что и плата.
+// Нужно отдельно: сам по себе адрес может быть чужим (в NVS встречался даже
+// тестовый 198.51.100.11), и тогда ходить на него нельзя ни при каких условиях.
+static bool lanHostInSameSubnet() {
   if (strncmp(cfgLan, "http://", 7) != 0) return false;
+  char hbuf[64];
   snprintf(hbuf, sizeof(hbuf), "%s", cfgLan + 7);
   char* colon = strchr(hbuf, ':');
   if (colon) *colon = 0;
   IPAddress sta = WiFi.localIP(), lan;
   if ((uint32_t)sta == 0 || !lan.fromString(hbuf)) return false;
   return (sta[0] == lan[0] && sta[1] == lan[1] && sta[2] == lan[2]);
+}
+
+static bool lanPathActive() {
+  if (!cfgLan[0]) return false;
+  if (strncmp(cfgBase, "https://", 8) != 0) return false;
+  bool tlsPossible = ESP.getMaxAllocHeap() >= 46000UL;
+  if (tlsPossible && (long)(millis() - lanPauseUntil) < 0) return false;
+  return lanHostInSameSubnet();
 }
 
 static void lanNoteNetFail() {
@@ -399,6 +411,17 @@ static int request(const char* method, const String& pathAndQuery, const char* b
   String host, basePath;
   uint16_t port = 443;
   bool lan = lanPathActive();
+  // TLS needs one contiguous block of about 48 KB. A board without PSRAM can
+  // have 90 KB free and still fail every handshake with "SSL - Memory
+  // allocation failed", which left it unable to sync at all. When a LAN address
+  // in our own subnet is configured, use it instead of burning a request on a
+  // hopeless TLS try. A foreign address is never used: an unknown LAN base must
+  // not become the destination.
+  if (!lan && ESP.getMaxAllocHeap() < 46000UL &&
+      strncmp(cfgBase, "https://", 8) == 0 && lanHostInSameSubnet()) {
+    lan = true;
+    Serial.println("[srv] TLS block too small, using the plain LAN path");
+  }
   bool tls = splitUrl(lan ? cfgLan : cfgBase, host, port, basePath);
   const unsigned long attemptMs = quick ? 1200 : timeoutMs;
 
