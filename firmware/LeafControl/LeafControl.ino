@@ -1,4 +1,4 @@
-#include <WiFi.h>
+﻿#include <WiFi.h>
 #include <WebServer.h>
 #include <AsyncUDP.h>
 #include <ESPmDNS.h>
@@ -28,20 +28,20 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.180"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: no self-inflicted Wi-Fi drops, crash breadcrumb, GPRS bearer check"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.183"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: fast profile switch, no self-restart of associations"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.245"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: Wi-Fi no longer dropped on server outages, gateway probe, crash breadcrumb"
+#define LEAF_FIRMWARE_VERSION "FR-2can.248"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: fast profile switch, no self-restart of associations"
 #endif
 
-// Доступ к версии из других модулей (serverApi.cpp).
+// Р”РѕСЃС‚СѓРї Рє РІРµСЂСЃРёРё РёР· РґСЂСѓРіРёС… РјРѕРґСѓР»РµР№ (serverApi.cpp).
 const char* leafFwVersion = LEAF_FIRMWARE_VERSION;
 
 // The Arduino core creates loopTask with 8 KB of stack (main.cpp, weak
 // getArduinoLoopTaskStackSize). handleApiStatus alone puts a 3.8 KB JSON buffer
 // on that stack and the web server plus TCP callbacks stack on top, so a long
-// uptime ended in "Guru Meditation: Unhandled debug exception" on core 1 — a
+// uptime ended in "Guru Meditation: Unhandled debug exception" on core 1 вЂ” a
 // corrupted return address, i.e. a stack overflow. Overriding the weak
 // accessor is the only place the core reads it, so this raises the loop task
 // to 16 KB for every build (the -D flag does not reach the prebuilt core).
@@ -49,10 +49,10 @@ size_t getArduinoLoopTaskStackSize(void) { return 16384; }
 
 WebServer server(80);
 
-// Сторож основного цикла: если loop() перестал двигаться (зависание в SPI,
-// ожидании сокета, драйвере), плата сама перезагружается и снова поднимает
-// веб-страницу и связь с сервером. gLoopBeat растёт в loop() и в длинных
-// операциях (загрузка CAN-лога, OTA), чтобы они не считались зависанием.
+// РЎС‚РѕСЂРѕР¶ РѕСЃРЅРѕРІРЅРѕРіРѕ С†РёРєР»Р°: РµСЃР»Рё loop() РїРµСЂРµСЃС‚Р°Р» РґРІРёРіР°С‚СЊСЃСЏ (Р·Р°РІРёСЃР°РЅРёРµ РІ SPI,
+// РѕР¶РёРґР°РЅРёРё СЃРѕРєРµС‚Р°, РґСЂР°Р№РІРµСЂРµ), РїР»Р°С‚Р° СЃР°РјР° РїРµСЂРµР·Р°РіСЂСѓР¶Р°РµС‚СЃСЏ Рё СЃРЅРѕРІР° РїРѕРґРЅРёРјР°РµС‚
+// РІРµР±-СЃС‚СЂР°РЅРёС†Сѓ Рё СЃРІСЏР·СЊ СЃ СЃРµСЂРІРµСЂРѕРј. gLoopBeat СЂР°СЃС‚С‘С‚ РІ loop() Рё РІ РґР»РёРЅРЅС‹С…
+// РѕРїРµСЂР°С†РёСЏС… (Р·Р°РіСЂСѓР·РєР° CAN-Р»РѕРіР°, OTA), С‡С‚РѕР±С‹ РѕРЅРё РЅРµ СЃС‡РёС‚Р°Р»РёСЃСЊ Р·Р°РІРёСЃР°РЅРёРµРј.
 volatile uint32_t gLoopBeat = 0;
 
 static void loopWatchdogTask(void* arg) {
@@ -63,7 +63,7 @@ static void loopWatchdogTask(void* arg) {
     vTaskDelay(pdMS_TO_TICKS(5000));
     uint32_t now = gLoopBeat;
     if (now == last) {
-      if (++same >= 36) {          // 180 секунд без прогресса
+      if (++same >= 36) {          // 180 СЃРµРєСѓРЅРґ Р±РµР· РїСЂРѕРіСЂРµСЃСЃР°
         Serial.println("### watchdog: loop stalled 180 s, restart ###");
         delay(50);
         ESP.restart();
@@ -119,8 +119,8 @@ static unsigned long developerSessionSeenMs = 0;
 static const unsigned long DEVELOPER_SESSION_MS = 15UL * 60UL * 1000UL;
 static uint8_t currentWifiProfile = 0;
 static volatile int lastWifiDisconnectReason = 0;
-// Последний измеренный уровень сигнала STA. Нужен, чтобы в логе отвала
-// видеть RSSI в момент потери связи, а не только код причины.
+// РџРѕСЃР»РµРґРЅРёР№ РёР·РјРµСЂРµРЅРЅС‹Р№ СѓСЂРѕРІРµРЅСЊ СЃРёРіРЅР°Р»Р° STA. РќСѓР¶РµРЅ, С‡С‚РѕР±С‹ РІ Р»РѕРіРµ РѕС‚РІР°Р»Р°
+// РІРёРґРµС‚СЊ RSSI РІ РјРѕРјРµРЅС‚ РїРѕС‚РµСЂРё СЃРІСЏР·Рё, Р° РЅРµ С‚РѕР»СЊРєРѕ РєРѕРґ РїСЂРёС‡РёРЅС‹.
 static volatile int lastWifiRssiDbm = 0;
 // Set once NTP was started after the first successful Wi-Fi connection.
 static bool timeSyncStarted = false;
@@ -148,10 +148,10 @@ static unsigned long mdnsRetryMs = 0;
 // wifi_down_s so a "board alive but unreachable" state is visible at a glance.
 static unsigned long wifiStaDownSinceMs = 0;
 
-// Отвалы Wi-Fi считаем в NVS: раньше всё жило только в RAM и обнулялось при
-// каждом ресете, поэтому «постоянные провалы» нельзя было ни подтвердить, ни
-// измерить. Теперь число отвалов и код последней причины видны в /api/status
-// и переживают перезагрузку.
+// РћС‚РІР°Р»С‹ Wi-Fi СЃС‡РёС‚Р°РµРј РІ NVS: СЂР°РЅСЊС€Рµ РІСЃС‘ Р¶РёР»Рѕ С‚РѕР»СЊРєРѕ РІ RAM Рё РѕР±РЅСѓР»СЏР»РѕСЃСЊ РїСЂРё
+// РєР°Р¶РґРѕРј СЂРµСЃРµС‚Рµ, РїРѕСЌС‚РѕРјСѓ В«РїРѕСЃС‚РѕСЏРЅРЅС‹Рµ РїСЂРѕРІР°Р»С‹В» РЅРµР»СЊР·СЏ Р±С‹Р»Рѕ РЅРё РїРѕРґС‚РІРµСЂРґРёС‚СЊ, РЅРё
+// РёР·РјРµСЂРёС‚СЊ. РўРµРїРµСЂСЊ С‡РёСЃР»Рѕ РѕС‚РІР°Р»РѕРІ Рё РєРѕРґ РїРѕСЃР»РµРґРЅРµР№ РїСЂРёС‡РёРЅС‹ РІРёРґРЅС‹ РІ /api/status
+// Рё РїРµСЂРµР¶РёРІР°СЋС‚ РїРµСЂРµР·Р°РіСЂСѓР·РєСѓ.
 static uint32_t wifiDropCount = 0;
 static int wifiDropReason = 0;
 static unsigned long wifiStatsSavedMs = 0;
@@ -161,13 +161,22 @@ static unsigned long wifiStatsSavedMs = 0;
 // our own re-associations, not real link losses.
 static bool wifiSelfDisconnect = false;
 static unsigned long wifiSelfDisconnectMs = 0;
+// When the current association attempt was started. The driver rejects a second
+// begin() with "sta is connecting, cannot set config", so retries must wait.
+static unsigned long wifiBeginMs = 0;
+// The attempt reported NO_AP_FOUND at least once. The driver emits 201 followed
+// by 36, so the last reason alone does not tell us the network is absent.
+static bool wifiSawNoAp = false;
+// When the current association was established: a disconnect within the first
+// seconds is a failed attempt, not a real link loss.
+static unsigned long wifiConnectedSinceMs = 0;
 static uint32_t wifiKicks = 0;          // deliberate re-associations this boot
 static uint32_t wifiGatewayFails = 0;   // "connected" but the gateway is silent
 static unsigned long wifiLastGatewayProbeMs = 0;
 
-// Крэш-«хлебная крошка»: номер участка loop(), который выполнялся последним.
-// RTC-память переживает панику, поэтому после перезагрузки видно, где плата
-// упала, даже когда нет доступа к serial. Отдаётся как crash_phase.
+// РљСЂСЌС€-В«С…Р»РµР±РЅР°СЏ РєСЂРѕС€РєР°В»: РЅРѕРјРµСЂ СѓС‡Р°СЃС‚РєР° loop(), РєРѕС‚РѕСЂС‹Р№ РІС‹РїРѕР»РЅСЏР»СЃСЏ РїРѕСЃР»РµРґРЅРёРј.
+// RTC-РїР°РјСЏС‚СЊ РїРµСЂРµР¶РёРІР°РµС‚ РїР°РЅРёРєСѓ, РїРѕСЌС‚РѕРјСѓ РїРѕСЃР»Рµ РїРµСЂРµР·Р°РіСЂСѓР·РєРё РІРёРґРЅРѕ, РіРґРµ РїР»Р°С‚Р°
+// СѓРїР°Р»Р°, РґР°Р¶Рµ РєРѕРіРґР° РЅРµС‚ РґРѕСЃС‚СѓРїР° Рє serial. РћС‚РґР°С‘С‚СЃСЏ РєР°Рє crash_phase.
 RTC_DATA_ATTR static uint8_t crashPhase = 0;
 static uint8_t crashPhaseAtBoot = 0;
 static const char* crashPhaseName(uint8_t phase) {
@@ -201,12 +210,12 @@ static void loadWifiStats() {
   Preferences prefs;
   if (!prefs.begin("leafwifi", true)) return;
   wifiDropCount = prefs.getULong("drops", 0);
-  // Код причины храним как unsigned short: 300 (сторож) в char не влезает.
+  // РљРѕРґ РїСЂРёС‡РёРЅС‹ С…СЂР°РЅРёРј РєР°Рє unsigned short: 300 (СЃС‚РѕСЂРѕР¶) РІ char РЅРµ РІР»РµР·Р°РµС‚.
   wifiDropReason = (int)prefs.getUShort("reason", 0);
   bool v2 = prefs.getBool("dropsv2", false);
   prefs.end();
-  // Старый счётчик включал наши собственные переподключения (32 000+ «отвалов»
-  // при живом канале). Один раз обнуляем его, чтобы число снова что-то значило.
+  // РЎС‚Р°СЂС‹Р№ СЃС‡С‘С‚С‡РёРє РІРєР»СЋС‡Р°Р» РЅР°С€Рё СЃРѕР±СЃС‚РІРµРЅРЅС‹Рµ РїРµСЂРµРїРѕРґРєР»СЋС‡РµРЅРёСЏ (32 000+ В«РѕС‚РІР°Р»РѕРІВ»
+  // РїСЂРё Р¶РёРІРѕРј РєР°РЅР°Р»Рµ). РћРґРёРЅ СЂР°Р· РѕР±РЅСѓР»СЏРµРј РµРіРѕ, С‡С‚РѕР±С‹ С‡РёСЃР»Рѕ СЃРЅРѕРІР° С‡С‚Рѕ-С‚Рѕ Р·РЅР°С‡РёР»Рѕ.
   if (!v2) {
     wifiDropCount = 0;
     wifiDropReason = 0;
@@ -228,9 +237,9 @@ static void saveWifiStats() {
   prefs.end();
 }
 
-// У ESP32 одно радио: точка доступа обязана жить на канале STA. Если каналы
-// разные, драйвер прыгает между ними — клиенты AP и mDNS-мультикаст
-// (leaf.local с телефона) страдают первыми.
+// РЈ ESP32 РѕРґРЅРѕ СЂР°РґРёРѕ: С‚РѕС‡РєР° РґРѕСЃС‚СѓРїР° РѕР±СЏР·Р°РЅР° Р¶РёС‚СЊ РЅР° РєР°РЅР°Р»Рµ STA. Р•СЃР»Рё РєР°РЅР°Р»С‹
+// СЂР°Р·РЅС‹Рµ, РґСЂР°Р№РІРµСЂ РїСЂС‹РіР°РµС‚ РјРµР¶РґСѓ РЅРёРјРё вЂ” РєР»РёРµРЅС‚С‹ AP Рё mDNS-РјСѓР»СЊС‚РёРєР°СЃС‚
+// (leaf.local СЃ С‚РµР»РµС„РѕРЅР°) СЃС‚СЂР°РґР°СЋС‚ РїРµСЂРІС‹РјРё.
 //
 // The SSID/password currently on the air, sized like the NVS fields that hold
 // them (ConfigString<64>). Together with apChannelInUse these let startSoftAp()
@@ -530,7 +539,7 @@ static void apDnsStop() {
 // mdns_init() fails with "already initialized" once the responder was started,
 // and mdns_free() does not always release the sockets immediately. A failed
 // (re)bind therefore used to leave the board without a name until the next
-// reboot — the very reason leaf.local stopped working. Now every failure is
+// reboot вЂ” the very reason leaf.local stopped working. Now every failure is
 // recorded and retried from manageWiFi().
 static void startMdnsServices() {
   if (mdnsUp) return;
@@ -705,10 +714,10 @@ RTC_DATA_ATTR RtcState rtcState = {0};
 bool wokeFromTimer = false;
 bool timerRefreshActive = false;
 
-// Машина проснулась/едет/климат/зарядка — счётчик простоя сбрасывается.
-// Раньше idleSec обнулялся только действиями пользователя в веб/приложении,
-// поэтому через сутки плата начинала засыпать каждые 5-15 минут даже во время
-// поездки: терялись поездки и пропадала веб-страница.
+// РњР°С€РёРЅР° РїСЂРѕСЃРЅСѓР»Р°СЃСЊ/РµРґРµС‚/РєР»РёРјР°С‚/Р·Р°СЂСЏРґРєР° вЂ” СЃС‡С‘С‚С‡РёРє РїСЂРѕСЃС‚РѕСЏ СЃР±СЂР°СЃС‹РІР°РµС‚СЃСЏ.
+// Р Р°РЅСЊС€Рµ idleSec РѕР±РЅСѓР»СЏР»СЃСЏ С‚РѕР»СЊРєРѕ РґРµР№СЃС‚РІРёСЏРјРё РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ РІ РІРµР±/РїСЂРёР»РѕР¶РµРЅРёРё,
+// РїРѕСЌС‚РѕРјСѓ С‡РµСЂРµР· СЃСѓС‚РєРё РїР»Р°С‚Р° РЅР°С‡РёРЅР°Р»Р° Р·Р°СЃС‹РїР°С‚СЊ РєР°Р¶РґС‹Рµ 5-15 РјРёРЅСѓС‚ РґР°Р¶Рµ РІРѕ РІСЂРµРјСЏ
+// РїРѕРµР·РґРєРё: С‚РµСЂСЏР»РёСЃСЊ РїРѕРµР·РґРєРё Рё РїСЂРѕРїР°РґР°Р»Р° РІРµР±-СЃС‚СЂР°РЅРёС†Р°.
 void noteVehicleAwake() {
   rtcState.idleSec = 0;
 }
@@ -759,9 +768,9 @@ static void manageChargeLimit() {
     return;
   }
 
-  // Лимит задаётся по приборке: водитель видит именно её процент, а BMS
-  // показывает меньше (на этой машине разница до ~9 п.п.). Поэтому берём
-  // значение приборки (EV-CAN 0x59E), а BMS — только как запасной вариант.
+  // Р›РёРјРёС‚ Р·Р°РґР°С‘С‚СЃСЏ РїРѕ РїСЂРёР±РѕСЂРєРµ: РІРѕРґРёС‚РµР»СЊ РІРёРґРёС‚ РёРјРµРЅРЅРѕ РµС‘ РїСЂРѕС†РµРЅС‚, Р° BMS
+  // РїРѕРєР°Р·С‹РІР°РµС‚ РјРµРЅСЊС€Рµ (РЅР° СЌС‚РѕР№ РјР°С€РёРЅРµ СЂР°Р·РЅРёС†Р° РґРѕ ~9 Рї.Рї.). РџРѕСЌС‚РѕРјСѓ Р±РµСЂС‘Рј
+  // Р·РЅР°С‡РµРЅРёРµ РїСЂРёР±РѕСЂРєРё (EV-CAN 0x59E), Р° BMS вЂ” С‚РѕР»СЊРєРѕ РєР°Рє Р·Р°РїР°СЃРЅРѕР№ РІР°СЂРёР°РЅС‚.
   float dashSoc = evData.instrumentSOC;
   float bmsSoc = currentSOC;
   float soc = dashSoc;
@@ -980,13 +989,13 @@ void handleApiTime() {
 }
 
 
-// ---- Первый запуск: выбор режима ------------------------------------------
-// Флаг хранится в NVS. Пока он не выставлен, корневая страница показывает
-// экран выбора между локальной работой и сервером.
+// ---- РџРµСЂРІС‹Р№ Р·Р°РїСѓСЃРє: РІС‹Р±РѕСЂ СЂРµР¶РёРјР° ------------------------------------------
+// Р¤Р»Р°Рі С…СЂР°РЅРёС‚СЃСЏ РІ NVS. РџРѕРєР° РѕРЅ РЅРµ РІС‹СЃС‚Р°РІР»РµРЅ, РєРѕСЂРЅРµРІР°СЏ СЃС‚СЂР°РЅРёС†Р° РїРѕРєР°Р·С‹РІР°РµС‚
+// СЌРєСЂР°РЅ РІС‹Р±РѕСЂР° РјРµР¶РґСѓ Р»РѕРєР°Р»СЊРЅРѕР№ СЂР°Р±РѕС‚РѕР№ Рё СЃРµСЂРІРµСЂРѕРј.
 static Preferences setupPrefs;
 
 static bool setupDone() {
-  if (!setupPrefs.begin("leafsetup", true)) return false;  // нет записи — первый запуск
+  if (!setupPrefs.begin("leafsetup", true)) return false;  // РЅРµС‚ Р·Р°РїРёСЃРё вЂ” РїРµСЂРІС‹Р№ Р·Р°РїСѓСЃРє
   bool done = setupPrefs.getBool("done", false);
   setupPrefs.end();
   return done;
@@ -1035,8 +1044,8 @@ void handleRootEntry() {
   // Net build: there is exactly one page, no lite/full switch.
   handleRoot();
 #else
-  // Вид страницы выбирает пользователь и он запоминается в NVS; режим связи
-  // на это больше не влияет.
+  // Р’РёРґ СЃС‚СЂР°РЅРёС†С‹ РІС‹Р±РёСЂР°РµС‚ РїРѕР»СЊР·РѕРІР°С‚РµР»СЊ Рё РѕРЅ Р·Р°РїРѕРјРёРЅР°РµС‚СЃСЏ РІ NVS; СЂРµР¶РёРј СЃРІСЏР·Рё
+  // РЅР° СЌС‚Рѕ Р±РѕР»СЊС€Рµ РЅРµ РІР»РёСЏРµС‚.
   if (getUiLite()) handleLite();
   else handleRoot();
 #endif
@@ -1045,7 +1054,7 @@ void handleRootEntry() {
 // Defined near the OTA handlers; the net page posts /fw_update to it.
 void handleServerFirmwareUpdate();
 
-// /ui?mode=lite|full — remembers the choice in NVS so it survives a reboot.
+// /ui?mode=lite|full вЂ” remembers the choice in NVS so it survives a reboot.
 void handleUiSwitch() {
   bool lite = server.arg("mode") != "full";
   setUiLite(lite);
@@ -1062,7 +1071,7 @@ void handleRoot() {
   NetworkClient& client = server.client();
   client.setTimeout(2000);
 #ifdef WEBAPP_GZ_ONLY
-  // T-Call: сырой HTML не зашит (место под второй OTA-слот), всегда gzip.
+  // T-Call: СЃС‹СЂРѕР№ HTML РЅРµ Р·Р°С€РёС‚ (РјРµСЃС‚Рѕ РїРѕРґ РІС‚РѕСЂРѕР№ OTA-СЃР»РѕС‚), РІСЃРµРіРґР° gzip.
   bool useGzip = true;
 #else
   String accept = server.header("Accept-Encoding");
@@ -1464,8 +1473,8 @@ void handleReboot() {
   server.send(200, "application/json", "{\"ok\":true,\"reboot\":true}");
 }
 
-// Состояние связи: режим, канал, когда последний раз был успешный обмен
-// с сервером. Отдельный лёгкий ответ, чтобы страница не зависела от /api/status.
+// РЎРѕСЃС‚РѕСЏРЅРёРµ СЃРІСЏР·Рё: СЂРµР¶РёРј, РєР°РЅР°Р», РєРѕРіРґР° РїРѕСЃР»РµРґРЅРёР№ СЂР°Р· Р±С‹Р» СѓСЃРїРµС€РЅС‹Р№ РѕР±РјРµРЅ
+// СЃ СЃРµСЂРІРµСЂРѕРј. РћС‚РґРµР»СЊРЅС‹Р№ Р»С‘РіРєРёР№ РѕС‚РІРµС‚, С‡С‚РѕР±С‹ СЃС‚СЂР°РЅРёС†Р° РЅРµ Р·Р°РІРёСЃРµР»Р° РѕС‚ /api/status.
 void handleLinkStatus() {
   bool serverMode = (getRemoteTransport() == RemoteTransport::SERVER);
   unsigned long ok = serverApiLastOkMs();
@@ -1496,8 +1505,8 @@ void handleLinkStatus() {
   server.send(200, "application/json", out);
 }
 
-// Modem diagnostics: POST запускает проверку в отдельной задаче, GET отдаёт
-// результат. Read-only для машины, поэтому без пароля разработчика.
+// Modem diagnostics: POST Р·Р°РїСѓСЃРєР°РµС‚ РїСЂРѕРІРµСЂРєСѓ РІ РѕС‚РґРµР»СЊРЅРѕР№ Р·Р°РґР°С‡Рµ, GET РѕС‚РґР°С‘С‚
+// СЂРµР·СѓР»СЊС‚Р°С‚. Read-only РґР»СЏ РјР°С€РёРЅС‹, РїРѕСЌС‚РѕРјСѓ Р±РµР· РїР°СЂРѕР»СЏ СЂР°Р·СЂР°Р±РѕС‚С‡РёРєР°.
 void handleModemProbeStart() {
   noteUserActivity();
   modemProbeStart();
@@ -1795,20 +1804,20 @@ void handleOtaPage() {
   html.reserve(1600);
   html += "<!doctype html><html lang='ru'><head><meta charset='utf-8'>";
   html += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
-  html += "<title>Обновление прошивки</title></head>";
+  html += "<title>РћР±РЅРѕРІР»РµРЅРёРµ РїСЂРѕС€РёРІРєРё</title></head>";
   html += "<body style='font-family:-apple-system,Segoe UI,Roboto,Arial;text-align:center;margin:0;padding:24px;background:#f2f2f7;color:#1c1c1e'>";
-  html += "<h1 style='font-size:20px'>Обновление прошивки</h1>";
-  html += "<p style='font-size:14px;color:#6b7280'>Установлено: <b style='color:#1c1c1e'>";
+  html += "<h1 style='font-size:20px'>РћР±РЅРѕРІР»РµРЅРёРµ РїСЂРѕС€РёРІРєРё</h1>";
+  html += "<p style='font-size:14px;color:#6b7280'>РЈСЃС‚Р°РЅРѕРІР»РµРЅРѕ: <b style='color:#1c1c1e'>";
   html += LEAF_FIRMWARE_VERSION;
   html += "</b></p>";
-  html += "<p style='font-size:14px'>Выберите файл <b>.bin</b>, собранный через Arduino CLI</p>";
+  html += "<p style='font-size:14px'>Р’С‹Р±РµСЂРёС‚Рµ С„Р°Р№Р» <b>.bin</b>, СЃРѕР±СЂР°РЅРЅС‹Р№ С‡РµСЂРµР· Arduino CLI</p>";
   html += "<form method='POST' action='/ota_update' enctype='multipart/form-data' style='margin:20px auto;max-width:340px'>";
   html += "<input type='file' name='firmware' accept='.bin' required style='width:100%;margin-bottom:16px'>";
-  html += "<input type='submit' value='Прошить' style='padding:14px 40px;font-size:16px;background:#40a0da;color:#fff;border:none;border-radius:10px'>";
+  html += "<input type='submit' value='РџСЂРѕС€РёС‚СЊ' style='padding:14px 40px;font-size:16px;background:#40a0da;color:#fff;border:none;border-radius:10px'>";
   html += "</form>";
-  html += "<p id='st' style='color:#6b7280;font-size:13px'>Не выключайте плату во время прошивки</p>";
-  html += "<script>document.forms[0].onsubmit=function(){document.getElementById('st').textContent='Идёт прошивка, подождите…';};</script>";
-  html += "<p style='color:#8e8e93;font-size:12px;max-width:340px;margin:16px auto'>После успешной прошивки плата перезагрузится сама.</p>";
+  html += "<p id='st' style='color:#6b7280;font-size:13px'>РќРµ РІС‹РєР»СЋС‡Р°Р№С‚Рµ РїР»Р°С‚Сѓ РІРѕ РІСЂРµРјСЏ РїСЂРѕС€РёРІРєРё</p>";
+  html += "<script>document.forms[0].onsubmit=function(){document.getElementById('st').textContent='РРґС‘С‚ РїСЂРѕС€РёРІРєР°, РїРѕРґРѕР¶РґРёС‚РµвЂ¦';};</script>";
+  html += "<p style='color:#8e8e93;font-size:12px;max-width:340px;margin:16px auto'>РџРѕСЃР»Рµ СѓСЃРїРµС€РЅРѕР№ РїСЂРѕС€РёРІРєРё РїР»Р°С‚Р° РїРµСЂРµР·Р°РіСЂСѓР·РёС‚СЃСЏ СЃР°РјР°.</p>";
   html += "</body></html>";
   server.send(200, "text/html; charset=utf-8", html);
 }
@@ -1852,9 +1861,9 @@ void handleOtaUpload() {
 
 void handleOtaResult() {
   if (Update.hasError()) {
-    server.send(500, "text/plain", "Update failed — смотрите /ota или serial-лог");
+    server.send(500, "text/plain", "Update failed вЂ” СЃРјРѕС‚СЂРёС‚Рµ /ota РёР»Рё serial-Р»РѕРі");
   } else {
-    server.send(200, "text/plain", "OK, перезагрузка…");
+    server.send(200, "text/plain", "OK, РїРµСЂРµР·Р°РіСЂСѓР·РєР°вЂ¦");
     rebootPendingAt = millis() + 1500;
     rebootPendingReason = 2;
   }
@@ -1889,7 +1898,7 @@ void setupArduinoOTA() {
 }
 
 void handleSettings() {
-  const char* result = server.hasArg("saved") ? "Сохранено." : nullptr;
+  const char* result = server.hasArg("saved") ? "РЎРѕС…СЂР°РЅРµРЅРѕ." : nullptr;
   sendSettingsPage(server, result);
 }
 
@@ -1943,7 +1952,7 @@ void handleSettingsSave() {
   // list can select A7670, and saving the older sections used to reset it.
   int pwr = server.arg("modem_pwrkey").toInt();
   if (pwr >= 0 && pwr <= 48) setModemPwrKey(pwr);
-  // 0 = без лимита, иначе 1..10240 МБ в месяц.
+  // 0 = Р±РµР· Р»РёРјРёС‚Р°, РёРЅР°С‡Рµ 1..10240 РњР‘ РІ РјРµСЃСЏС†.
   if (server.hasArg("sim_limit_mb")) {
     int simMb = server.arg("sim_limit_mb").toInt();
     if (setSimTrafficLimitMb(simMb) == ConfigStatus::OK) simTrafficRefresh();
@@ -1973,8 +1982,8 @@ void handleSettingsSave() {
   String m800Apn = server.arg("modem800_apn");
   m800Apn.trim();
   setModem800Apn(m800Apn.c_str());
-  // Выбор готового APN: у Tele2 логина и пароля нет, поэтому выбранный пресет
-  // должен стирать сохранённые значения, а не оставлять их от прежнего оператора.
+  // Р’С‹Р±РѕСЂ РіРѕС‚РѕРІРѕРіРѕ APN: Сѓ Tele2 Р»РѕРіРёРЅР° Рё РїР°СЂРѕР»СЏ РЅРµС‚, РїРѕСЌС‚РѕРјСѓ РІС‹Р±СЂР°РЅРЅС‹Р№ РїСЂРµСЃРµС‚
+  // РґРѕР»Р¶РµРЅ СЃС‚РёСЂР°С‚СЊ СЃРѕС…СЂР°РЅС‘РЅРЅС‹Рµ Р·РЅР°С‡РµРЅРёСЏ, Р° РЅРµ РѕСЃС‚Р°РІР»СЏС‚СЊ РёС… РѕС‚ РїСЂРµР¶РЅРµРіРѕ РѕРїРµСЂР°С‚РѕСЂР°.
   if (server.hasArg("modem800_preset") && server.arg("modem800_preset").length() > 0) {
     setModem800User("");
     setModem800Pass("");
@@ -2319,7 +2328,7 @@ void handleApiConfigGet() {
   out += ',';
   cfgValuesJson(out);
   out += "}";
-  // the endpoint still returns 200. An odd quote count means malformed —
+  // the endpoint still returns 200. An odd quote count means malformed вЂ”
   // answer with a small valid object instead of poisoning the app.
   {
     int quotes = 0;
@@ -2376,7 +2385,7 @@ void handleApiConfigSave() {
     }
   }
   if (jsonStr(body, "lan_base", s)) {
-    // "" или "off" выключают домашний обход TLS, "http://ip:port" включают.
+    // "" РёР»Рё "off" РІС‹РєР»СЋС‡Р°СЋС‚ РґРѕРјР°С€РЅРёР№ РѕР±С…РѕРґ TLS, "http://ip:port" РІРєР»СЋС‡Р°СЋС‚.
     s.trim();
     serverApiSetLan((s == "off") ? "" : s.c_str());
   }
@@ -2582,7 +2591,7 @@ void handleEvPackStatus(float voltage, float current) {
   packPubPending = false;
   lastPubbedV = voltage;
   lastPubbedA = current;
-  // force: while active the 1 s cadence is a heartbeat — identical values
+  // force: while active the 1 s cadence is a heartbeat вЂ” identical values
   // are still published so the live view visibly ticks.
 }
 
@@ -2751,9 +2760,9 @@ void handleCellVoltages(const uint16_t* mv, uint8_t count) {
   evData.cellReadMs = millis();
 }
 
-// 0x421 — селектор КПП. Пассивный широковещательный кадр, поэтому доверять
-// можно только свежему значению: при заснувшей шине старый P не является
-// событием (то же правило, что и для UDS-селектора).
+// 0x421 вЂ” СЃРµР»РµРєС‚РѕСЂ РљРџРџ. РџР°СЃСЃРёРІРЅС‹Р№ С€РёСЂРѕРєРѕРІРµС‰Р°С‚РµР»СЊРЅС‹Р№ РєР°РґСЂ, РїРѕСЌС‚РѕРјСѓ РґРѕРІРµСЂСЏС‚СЊ
+// РјРѕР¶РЅРѕ С‚РѕР»СЊРєРѕ СЃРІРµР¶РµРјСѓ Р·РЅР°С‡РµРЅРёСЋ: РїСЂРё Р·Р°СЃРЅСѓРІС€РµР№ С€РёРЅРµ СЃС‚Р°СЂС‹Р№ P РЅРµ СЏРІР»СЏРµС‚СЃСЏ
+// СЃРѕР±С‹С‚РёРµРј (С‚Рѕ Р¶Рµ РїСЂР°РІРёР»Рѕ, С‡С‚Рѕ Рё РґР»СЏ UDS-СЃРµР»РµРєС‚РѕСЂР°).
 static uint32_t selectorSeenMs = 0;
 
 void handleSelectorPosition(int8_t gear) {
@@ -2938,8 +2947,8 @@ static void connectWifiProfile(bool rotateProfile = false) {
       if (wifiProfileSsid(candidate)[0]) { bestProfile = candidate; break; }
     }
   } else if (currentWifiProfile < total && wifiProfileSsid(currentWifiProfile)[0]) {
-    // Остаёмся на текущем профиле: смена профиля на каждой попытке гоняет плату
-    // по сети, которую здесь не видно.
+    // РћСЃС‚Р°С‘РјСЃСЏ РЅР° С‚РµРєСѓС‰РµРј РїСЂРѕС„РёР»Рµ: СЃРјРµРЅР° РїСЂРѕС„РёР»СЏ РЅР° РєР°Р¶РґРѕР№ РїРѕРїС‹С‚РєРµ РіРѕРЅСЏРµС‚ РїР»Р°С‚Сѓ
+    // РїРѕ СЃРµС‚Рё, РєРѕС‚РѕСЂСѓСЋ Р·РґРµСЃСЊ РЅРµ РІРёРґРЅРѕ.
     bestProfile = currentWifiProfile;
   } else {
     // Do not block boot on a scan: a hidden/weak AP may be missed, while a
@@ -2950,25 +2959,45 @@ static void connectWifiProfile(bool rotateProfile = false) {
     }
   }
   if (bestProfile < 0) return;
+  // Do not restart an association that is already running. Arduino reports the
+  // driver's "connecting" state as WL_IDLE_STATUS, so the old code tore the
+  // attempt down and called begin() again; the driver answered
+  // "sta is connecting, cannot set config" and the attempt was wasted. That is
+  // why a board could spend minutes hopping profiles before it joined.
+  wl_status_t st = (wl_status_t)WiFi.status();
+  if (st == WL_CONNECTED) return;
+  if (st == WL_IDLE_STATUS && wifiBeginMs != 0 &&
+      millis() - wifiBeginMs < 20000UL) {
+    return;   // still associating: let it finish
+  }
   currentWifiProfile = (uint8_t)bestProfile;
   Serial.printf("Wi-Fi: connecting profile %u SSID=%s RSSI=%d\n",
                 currentWifiProfile + 1, wifiProfileSsid(currentWifiProfile), bestRssi);
   // A weak 5 V rail sags on Wi-Fi peaks (brownout reboot looks like a page
   // reload). 11 dBm is still plenty for a car parked near the house.
   WiFi.setTxPower(WIFI_POWER_11dBm);
-  // Рвём ассоциацию только если она реально застряла (не CONNECTED и не в
-  // процессе): иначе мы собственными руками отменяем автопереподключение.
-  wl_status_t st = (wl_status_t)WiFi.status();
-  if (st == WL_CONNECTED || st == WL_IDLE_STATUS) {
+  if (st == WL_IDLE_STATUS) {
+    // Ask the driver to drop the in-flight attempt, but keep the radio (and the
+    // AP) running. begin() is retried below because the state machine needs a
+    // moment before it accepts a new configuration.
     wifiSelfDisconnect = true;
     wifiSelfDisconnectMs = millis();
     WiFi.disconnect(false, false);
+    delay(300);
   }
-  WiFi.begin(wifiProfileSsid(currentWifiProfile), wifiProfilePassword(currentWifiProfile));
+  wifiBeginMs = millis();
+  wifiSawNoAp = false;
+  const char* ssid = wifiProfileSsid(currentWifiProfile);
+  const char* pass = wifiProfilePassword(currentWifiProfile);
+  for (uint8_t attempt = 0; attempt < 3; attempt++) {
+    if (WiFi.begin(ssid, pass)) return;
+    delay(300);
+  }
+  Serial.println("Wi-Fi: begin() refused three times");
 }
 
-// Принудительное переподключение Wi-Fi из консоли: без перезагрузки платы.
-// Заодно проверка восстановления, когда сеть «моргнула».
+// РџСЂРёРЅСѓРґРёС‚РµР»СЊРЅРѕРµ РїРµСЂРµРїРѕРґРєР»СЋС‡РµРЅРёРµ Wi-Fi РёР· РєРѕРЅСЃРѕР»Рё: Р±РµР· РїРµСЂРµР·Р°РіСЂСѓР·РєРё РїР»Р°С‚С‹.
+// Р—Р°РѕРґРЅРѕ РїСЂРѕРІРµСЂРєР° РІРѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРёСЏ, РєРѕРіРґР° СЃРµС‚СЊ В«РјРѕСЂРіРЅСѓР»Р°В».
 void wifiForceReconnect() {
   Serial.println("Wi-Fi: forced re-association");
   wifiKicks++;
@@ -3033,9 +3062,9 @@ void manageWiFi() {
   if(!wifiEnabled) return;
   bool staEnabled = wifiStaEnabled();
   static bool wifiAvailable = false;
-  // Сколько раз подряд не удалось подняться на текущем профиле. Профиль меняем
-  // только после трёх неудач: иначе плата скачет между рабочей сетью и
-  // сохранённым, но отсутствующим профилем и мигает в сети (NO_AP_FOUND).
+  // РЎРєРѕР»СЊРєРѕ СЂР°Р· РїРѕРґСЂСЏРґ РЅРµ СѓРґР°Р»РѕСЃСЊ РїРѕРґРЅСЏС‚СЊСЃСЏ РЅР° С‚РµРєСѓС‰РµРј РїСЂРѕС„РёР»Рµ. РџСЂРѕС„РёР»СЊ РјРµРЅСЏРµРј
+  // С‚РѕР»СЊРєРѕ РїРѕСЃР»Рµ С‚СЂС‘С… РЅРµСѓРґР°С‡: РёРЅР°С‡Рµ РїР»Р°С‚Р° СЃРєР°С‡РµС‚ РјРµР¶РґСѓ СЂР°Р±РѕС‡РµР№ СЃРµС‚СЊСЋ Рё
+  // СЃРѕС…СЂР°РЅС‘РЅРЅС‹Рј, РЅРѕ РѕС‚СЃСѓС‚СЃС‚РІСѓСЋС‰РёРј РїСЂРѕС„РёР»РµРј Рё РјРёРіР°РµС‚ РІ СЃРµС‚Рё (NO_AP_FOUND).
   static uint8_t profileFails = 0;
 
   // mDNS is kept alive across link changes, but a single failed (re)bind must
@@ -3147,7 +3176,11 @@ void manageWiFi() {
       }
       Serial.printf("WiFi connection missing, status=%d; trying profile %u...\n",
                     (int)WiFi.status(), (unsigned)(currentWifiProfile + 1));
-      bool rotate = profileFails >= 3;
+      // A network that is not even visible cannot be "worth retrying": reason
+      // 201 is NO_AP_FOUND. Waiting for three failures on it kept the board
+      // offline for ~95 s before it tried the saved network that does exist.
+      // Auth/association failures still get the three tries.
+      bool rotate = profileFails >= 3 || wifiSawNoAp;
       connectWifiProfile(rotate);
       profileFails = rotate ? 0 : (uint8_t)(profileFails + 1);
       previousAttemptTime = currentTime;
@@ -3162,7 +3195,7 @@ void manageWiFi() {
     Serial.println("\nWi-Fi connected!");
     wifiRadioRestarts = 0;
     profileFails = 0;
-    // The saved network is reachable again — the next reboot must not raise
+    // The saved network is reachable again вЂ” the next reboot must not raise
     // the setup AP on the stale recovery hint.
     if (getWifiRecoveryHint()) setWifiRecoveryHint(false);
     if (!timeSyncStarted) {
@@ -3197,13 +3230,13 @@ void manageWiFi() {
     wifiAvailable = true;
   }
 
-  // --- сторож «тихого» зависания Wi-Fi --------------------------------------
-  // Драйвер умеет залипнуть в состоянии WL_CONNECTED без данных, и тогда обычная
-  // ветка восстановления выше молчит. Раньше сторож смотрел на возраст ответа
-  // СЕРВЕРА и потому рвал исправный Wi-Fi каждый раз, когда сервер перезапускали
-  // или он просто тормозил: плата отваливалась от домашней сети из-за чужой
-  // проблемы. Теперь поводом может быть только сеть: сначала проверяем, отвечает
-  // ли шлюз, и лишь если молчит и он — перезапускаем радио.
+  // --- СЃС‚РѕСЂРѕР¶ В«С‚РёС…РѕРіРѕВ» Р·Р°РІРёСЃР°РЅРёСЏ Wi-Fi --------------------------------------
+  // Р”СЂР°Р№РІРµСЂ СѓРјРµРµС‚ Р·Р°Р»РёРїРЅСѓС‚СЊ РІ СЃРѕСЃС‚РѕСЏРЅРёРё WL_CONNECTED Р±РµР· РґР°РЅРЅС‹С…, Рё С‚РѕРіРґР° РѕР±С‹С‡РЅР°СЏ
+  // РІРµС‚РєР° РІРѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРёСЏ РІС‹С€Рµ РјРѕР»С‡РёС‚. Р Р°РЅСЊС€Рµ СЃС‚РѕСЂРѕР¶ СЃРјРѕС‚СЂРµР» РЅР° РІРѕР·СЂР°СЃС‚ РѕС‚РІРµС‚Р°
+  // РЎР•Р Р’Р•Р Рђ Рё РїРѕС‚РѕРјСѓ СЂРІР°Р» РёСЃРїСЂР°РІРЅС‹Р№ Wi-Fi РєР°Р¶РґС‹Р№ СЂР°Р·, РєРѕРіРґР° СЃРµСЂРІРµСЂ РїРµСЂРµР·Р°РїСѓСЃРєР°Р»Рё
+  // РёР»Рё РѕРЅ РїСЂРѕСЃС‚Рѕ С‚РѕСЂРјРѕР·РёР»: РїР»Р°С‚Р° РѕС‚РІР°Р»РёРІР°Р»Р°СЃСЊ РѕС‚ РґРѕРјР°С€РЅРµР№ СЃРµС‚Рё РёР·-Р·Р° С‡СѓР¶РѕР№
+  // РїСЂРѕР±Р»РµРјС‹. РўРµРїРµСЂСЊ РїРѕРІРѕРґРѕРј РјРѕР¶РµС‚ Р±С‹С‚СЊ С‚РѕР»СЊРєРѕ СЃРµС‚СЊ: СЃРЅР°С‡Р°Р»Р° РїСЂРѕРІРµСЂСЏРµРј, РѕС‚РІРµС‡Р°РµС‚
+  // Р»Рё С€Р»СЋР·, Рё Р»РёС€СЊ РµСЃР»Рё РјРѕР»С‡РёС‚ Рё РѕРЅ вЂ” РїРµСЂРµР·Р°РїСѓСЃРєР°РµРј СЂР°РґРёРѕ.
   if (WiFi.status() == WL_CONNECTED) {
     lastWifiRssiDbm = WiFi.RSSI();
     static unsigned long lastKickMs = 0;
@@ -3254,19 +3287,27 @@ void manageWiFi() {
 }
 
 void wifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_CONNECTED) {
+    wifiConnectedSinceMs = millis();
+    wifiBeginMs = 0;
+    return;
+  }
   if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
     lastWifiDisconnectReason = (int)info.wifi_sta_disconnected.reason;
+    if (lastWifiDisconnectReason == 201) wifiSawNoAp = true;
     Serial.printf("  STA disconnected, reason=%d, last RSSI=%d dBm\n",
                   (int)info.wifi_sta_disconnected.reason, (int)lastWifiRssiDbm);
     // Our own teardown must not be booked as a fault. The flag is only trusted
     // for a few seconds, otherwise a lost event would swallow a real drop.
-    if (wifiSelfDisconnect && millis() - wifiSelfDisconnectMs < 5000UL) {
-      wifiSelfDisconnect = false;
-      return;
-    }
+    bool self = wifiSelfDisconnect && millis() - wifiSelfDisconnectMs < 5000UL;
     wifiSelfDisconnect = false;
-    // Учитываем каждый отвал и пишем в NVS не чаще раза в 10 с: обработчик
-    // зовётся из задачи Wi-Fi, лишние записи во флеш там ни к чему.
+    // A link that never held for half a minute is a failed attempt, not a loss:
+    // counting those inflated the number to tens of thousands.
+    bool held = wifiConnectedSinceMs != 0 && millis() - wifiConnectedSinceMs > 30000UL;
+    wifiConnectedSinceMs = 0;
+    if (self || !held) return;
+    // РЈС‡РёС‚С‹РІР°РµРј РєР°Р¶РґС‹Р№ РѕС‚РІР°Р» Рё РїРёС€РµРј РІ NVS РЅРµ С‡Р°С‰Рµ СЂР°Р·Р° РІ 10 СЃ: РѕР±СЂР°Р±РѕС‚С‡РёРє
+    // Р·РѕРІС‘С‚СЃСЏ РёР· Р·Р°РґР°С‡Рё Wi-Fi, Р»РёС€РЅРёРµ Р·Р°РїРёСЃРё РІРѕ С„Р»РµС€ С‚Р°Рј РЅРё Рє С‡РµРјСѓ.
     wifiDropReason = lastWifiDisconnectReason;
     wifiDropCount++;
     if (wifiStatsSavedMs == 0 || millis() - wifiStatsSavedMs > 10000UL) {
@@ -3276,15 +3317,15 @@ void wifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   }
 }
 
-// --- Команды с сервера LeafControl ---------------------------------------
-// Сервер присылает имя команды Рё аргументы; исполняем те же последовательности,
-// что Рё локальные кнопки веб-интерфейса.
+// --- РљРѕРјР°РЅРґС‹ СЃ СЃРµСЂРІРµСЂР° LeafControl ---------------------------------------
+// РЎРµСЂРІРµСЂ РїСЂРёСЃС‹Р»Р°РµС‚ РёРјСЏ РєРѕРјР°РЅРґС‹ Р С‘ Р°СЂРіСѓРјРµРЅС‚С‹; РёСЃРїРѕР»РЅСЏРµРј С‚Рµ Р¶Рµ РїРѕСЃР»РµРґРѕРІР°С‚РµР»СЊРЅРѕСЃС‚Рё,
+// С‡С‚Рѕ Р С‘ Р»РѕРєР°Р»СЊРЅС‹Рµ РєРЅРѕРїРєРё РІРµР±-РёРЅС‚РµСЂС„РµР№СЃР°.
 static void handleServerCommand(const char* name, const char* argsJson) {
   if (!strcmp(name, "history_clear")) {
-    // Сервер — источник правды: очистка истории приходит сюда even if the
+    // РЎРµСЂРІРµСЂ вЂ” РёСЃС‚РѕС‡РЅРёРє РїСЂР°РІРґС‹: РѕС‡РёСЃС‚РєР° РёСЃС‚РѕСЂРёРё РїСЂРёС…РѕРґРёС‚ СЃСЋРґР° even if the
     // board was offline when the user cleared it.
-    // Без явного scope команда не выполняется: раньше пустой argsJson
-    // означал "all" и стирал поездки, зарядки и климат разом.
+    // Р‘РµР· СЏРІРЅРѕРіРѕ scope РєРѕРјР°РЅРґР° РЅРµ РІС‹РїРѕР»РЅСЏРµС‚СЃСЏ: СЂР°РЅСЊС€Рµ РїСѓСЃС‚РѕР№ argsJson
+    // РѕР·РЅР°С‡Р°Р» "all" Рё СЃС‚РёСЂР°Р» РїРѕРµР·РґРєРё, Р·Р°СЂСЏРґРєРё Рё РєР»РёРјР°С‚ СЂР°Р·РѕРј.
     char scope[16] = "";
     const char* p = strstr(argsJson, "\"scope\"");
     if (p) {
@@ -3296,7 +3337,7 @@ static void handleServerCommand(const char* name, const char* argsJson) {
       }
     }
     if (!scope[0]) {
-      Serial.println("[srv] history_clear без scope проигнорирована");
+      Serial.println("[srv] history_clear Р±РµР· scope РїСЂРѕРёРіРЅРѕСЂРёСЂРѕРІР°РЅР°");
     } else {
       tripLogClearKind(scope);
       Serial.printf("[srv] history cleared by server: %s\n", scope);
@@ -3311,7 +3352,7 @@ static void handleServerCommand(const char* name, const char* argsJson) {
       hvacOnFrameBegin();
       armHvacTimer((uint16_t)minutes);
       setClimateMinutes(minutes);
-      Serial.printf("[srv] климат ON на %d мин\n", minutes);
+      Serial.printf("[srv] РєР»РёРјР°С‚ ON РЅР° %d РјРёРЅ\n", minutes);
     } else {
       Serial.println("[srv] climate command rejected: CAN sequence busy");
     }
@@ -3335,7 +3376,7 @@ static void handleServerCommand(const char* name, const char* argsJson) {
   } else if (!strcmp(name, "charge_stop")) {
     startSequence(CanSequence::CHARGE_OFF, millis(), "server");
   } else {
-    Serial.printf("[srv] неизвестная команда: %s\n", name);
+    Serial.printf("[srv] РЅРµРёР·РІРµСЃС‚РЅР°СЏ РєРѕРјР°РЅРґР°: %s\n", name);
   }
 }
 
@@ -3370,8 +3411,8 @@ void setup() {
   simTrafficInit();
   modemInit();
 
-  // Имя платы в сети (DHCP hostname). Без этого телефон/роутер показывает
-  // её как esp32-xxxxxx. Берём host_name из настроек, по умолчанию «leaf».
+  // РРјСЏ РїР»Р°С‚С‹ РІ СЃРµС‚Рё (DHCP hostname). Р‘РµР· СЌС‚РѕРіРѕ С‚РµР»РµС„РѕРЅ/СЂРѕСѓС‚РµСЂ РїРѕРєР°Р·С‹РІР°РµС‚
+  // РµС‘ РєР°Рє esp32-xxxxxx. Р‘РµСЂС‘Рј host_name РёР· РЅР°СЃС‚СЂРѕРµРє, РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ В«leafВ».
   {
     String host = getHostName();
     host.trim();
@@ -3469,7 +3510,7 @@ void setup() {
   else {
     // Never run with the radio fully off: with both SSIDs empty the settings
     // page would be unreachable (serial CLI only). Fall back to a config AP.
-    Serial.println("WiFi disabled — starting fallback AP \"LeafControl-Setup\"");
+    Serial.println("WiFi disabled вЂ” starting fallback AP \"LeafControl-Setup\"");
     WiFi.mode(WIFI_AP);
     WiFi.softAP("LeafControl-Setup");
     WiFi.setSleep(false);
@@ -3514,7 +3555,7 @@ void setup() {
       // dropped Accept-Encoding and disabled the gzip path. Ask for everything:
       // this core has no per-request cost worth worrying about here.
       server.collectAllHeaders();
-      // Сторож цикла: 5 с тик, перезагрузка после 90 с без прогресса.
+      // РЎС‚РѕСЂРѕР¶ С†РёРєР»Р°: 5 СЃ С‚РёРє, РїРµСЂРµР·Р°РіСЂСѓР·РєР° РїРѕСЃР»Рµ 90 СЃ Р±РµР· РїСЂРѕРіСЂРµСЃСЃР°.
   xTaskCreatePinnedToCore(loopWatchdogTask, "loop-wd", 3072, nullptr, 1, nullptr, 0);
 
   server.on("/", handleRootEntry);
@@ -3699,10 +3740,10 @@ void loop() {
     manageUdsTier1(millis());
     crashPhase = 11;
     tripLogTick();
-    // CAN-сессии для разбора: пишутся, пока машина живёт (поездка, климат,
-    // зарядка) и ещё 5 минут после; затем уходят на сервер и удаляются.
-    // Включаются только настройкой «Запись CAN-логов»: на серийной машине
-    // они зря жгли flash и трафик SIM.
+    // CAN-СЃРµСЃСЃРёРё РґР»СЏ СЂР°Р·Р±РѕСЂР°: РїРёС€СѓС‚СЃСЏ, РїРѕРєР° РјР°С€РёРЅР° Р¶РёРІС‘С‚ (РїРѕРµР·РґРєР°, РєР»РёРјР°С‚,
+    // Р·Р°СЂСЏРґРєР°) Рё РµС‰С‘ 5 РјРёРЅСѓС‚ РїРѕСЃР»Рµ; Р·Р°С‚РµРј СѓС…РѕРґСЏС‚ РЅР° СЃРµСЂРІРµСЂ Рё СѓРґР°Р»СЏСЋС‚СЃСЏ.
+    // Р’РєР»СЋС‡Р°СЋС‚СЃСЏ С‚РѕР»СЊРєРѕ РЅР°СЃС‚СЂРѕР№РєРѕР№ В«Р—Р°РїРёСЃСЊ CAN-Р»РѕРіРѕРІВ»: РЅР° СЃРµСЂРёР№РЅРѕР№ РјР°С€РёРЅРµ
+    // РѕРЅРё Р·СЂСЏ Р¶РіР»Рё flash Рё С‚СЂР°С„РёРє SIM.
     if (getRemoteTransport() == RemoteTransport::SERVER) {
       canLoggerAutoTick(tripLogSessionActive() && getCanLogEnabled());
     }
@@ -3766,13 +3807,13 @@ void loop() {
   hvacOnFrameTick();
   crashPhase = 15;
   manageWiFi();
-  // Связь с собственным сервером: состояние, очередь команд, история.
+  // РЎРІСЏР·СЊ СЃ СЃРѕР±СЃС‚РІРµРЅРЅС‹Рј СЃРµСЂРІРµСЂРѕРј: СЃРѕСЃС‚РѕСЏРЅРёРµ, РѕС‡РµСЂРµРґСЊ РєРѕРјР°РЅРґ, РёСЃС‚РѕСЂРёСЏ.
   if (!otaInProgress && getRemoteTransport() == RemoteTransport::SERVER) {
     crashPhase = 16;
-    serverApiTick();          // один раз поднимает сетевой поток
+    serverApiTick();          // РѕРґРёРЅ СЂР°Р· РїРѕРґРЅРёРјР°РµС‚ СЃРµС‚РµРІРѕР№ РїРѕС‚РѕРє
   }
-  // Команды с сервера исполняются здесь, в основном цикле: CAN, веб-сервер и
-  // кнопки никогда не ждут TLS-рукопожатия.
+  // РљРѕРјР°РЅРґС‹ СЃ СЃРµСЂРІРµСЂР° РёСЃРїРѕР»РЅСЏСЋС‚СЃСЏ Р·РґРµСЃСЊ, РІ РѕСЃРЅРѕРІРЅРѕРј С†РёРєР»Рµ: CAN, РІРµР±-СЃРµСЂРІРµСЂ Рё
+  // РєРЅРѕРїРєРё РЅРёРєРѕРіРґР° РЅРµ Р¶РґСѓС‚ TLS-СЂСѓРєРѕРїРѕР¶Р°С‚РёСЏ.
   serverApiCommandPump();
   processSerialInput();
   managePendingPublishes();
@@ -3803,7 +3844,7 @@ void loop() {
     bool graceOver = !wokeFromTimer || (millis() >= WAKE_GRACE_MS);
 
     if (graceOver && rtcState.idleSec >= (uint64_t)getSleepAfterHours() * 3600ULL) {
-      // Через 7 суток простоя просыпаемся реже (параметр «медленное пробуждение»).
+      // Р§РµСЂРµР· 7 СЃСѓС‚РѕРє РїСЂРѕСЃС‚РѕСЏ РїСЂРѕСЃС‹РїР°РµРјСЃСЏ СЂРµР¶Рµ (РїР°СЂР°РјРµС‚СЂ В«РјРµРґР»РµРЅРЅРѕРµ РїСЂРѕР±СѓР¶РґРµРЅРёРµВ»).
       uint64_t intervalMin = (rtcState.idleSec >= 168ULL * 3600ULL)
                              ? (uint64_t)getWakeSlowMinutes()
                              : (uint64_t)getWakeFastMinutes();
