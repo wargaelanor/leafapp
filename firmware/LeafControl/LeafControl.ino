@@ -28,11 +28,11 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.183"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: fast profile switch, no self-restart of associations"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.184"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: driver auto-reconnect off, clean re-association"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.248"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: fast profile switch, no self-restart of associations"
+#define LEAF_FIRMWARE_VERSION "FR-2can.249"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: driver auto-reconnect off, clean re-association"
 #endif
 
 // Р”РѕСЃС‚СѓРї Рє РІРµСЂСЃРёРё РёР· РґСЂСѓРіРёС… РјРѕРґСѓР»РµР№ (serverApi.cpp).
@@ -212,7 +212,7 @@ static void loadWifiStats() {
   wifiDropCount = prefs.getULong("drops", 0);
   // РљРѕРґ РїСЂРёС‡РёРЅС‹ С…СЂР°РЅРёРј РєР°Рє unsigned short: 300 (СЃС‚РѕСЂРѕР¶) РІ char РЅРµ РІР»РµР·Р°РµС‚.
   wifiDropReason = (int)prefs.getUShort("reason", 0);
-  bool v2 = prefs.getBool("dropsv2", false);
+  bool v2 = prefs.getBool("dropsv3", false);
   prefs.end();
   // РЎС‚Р°СЂС‹Р№ СЃС‡С‘С‚С‡РёРє РІРєР»СЋС‡Р°Р» РЅР°С€Рё СЃРѕР±СЃС‚РІРµРЅРЅС‹Рµ РїРµСЂРµРїРѕРґРєР»СЋС‡РµРЅРёСЏ (32 000+ В«РѕС‚РІР°Р»РѕРІВ»
   // РїСЂРё Р¶РёРІРѕРј РєР°РЅР°Р»Рµ). РћРґРёРЅ СЂР°Р· РѕР±РЅСѓР»СЏРµРј РµРіРѕ, С‡С‚РѕР±С‹ С‡РёСЃР»Рѕ СЃРЅРѕРІР° С‡С‚Рѕ-С‚Рѕ Р·РЅР°С‡РёР»Рѕ.
@@ -223,7 +223,7 @@ static void loadWifiStats() {
     if (w.begin("leafwifi", false)) {
       w.putULong("drops", 0);
       w.putUShort("reason", 0);
-      w.putBool("dropsv2", true);
+      w.putBool("dropsv3", true);
       w.end();
     }
   }
@@ -2960,14 +2960,13 @@ static void connectWifiProfile(bool rotateProfile = false) {
   }
   if (bestProfile < 0) return;
   // Do not restart an association that is already running. Arduino reports the
-  // driver's "connecting" state as WL_IDLE_STATUS, so the old code tore the
-  // attempt down and called begin() again; the driver answered
-  // "sta is connecting, cannot set config" and the attempt was wasted. That is
-  // why a board could spend minutes hopping profiles before it joined.
+  // driver's "connecting" state as WL_IDLE_STATUS *or* WL_DISCONNECTED, so the
+  // old code tore the attempt down and called begin() again; the driver
+  // answered "sta is connecting, cannot set config" and the attempt was wasted.
+  // That is why a board could spend minutes hopping profiles before it joined.
   wl_status_t st = (wl_status_t)WiFi.status();
-  if (st == WL_CONNECTED) return;
-  if (st == WL_IDLE_STATUS && wifiBeginMs != 0 &&
-      millis() - wifiBeginMs < 20000UL) {
+  if (st == WL_CONNECTED && WiFi.SSID() == String(wifiProfileSsid(bestProfile))) return;
+  if (wifiBeginMs != 0 && millis() - wifiBeginMs < 20000UL) {
     return;   // still associating: let it finish
   }
   currentWifiProfile = (uint8_t)bestProfile;
@@ -2976,24 +2975,21 @@ static void connectWifiProfile(bool rotateProfile = false) {
   // A weak 5 V rail sags on Wi-Fi peaks (brownout reboot looks like a page
   // reload). 11 dBm is still plenty for a car parked near the house.
   WiFi.setTxPower(WIFI_POWER_11dBm);
-  if (st == WL_IDLE_STATUS) {
-    // Ask the driver to drop the in-flight attempt, but keep the radio (and the
-    // AP) running. begin() is retried below because the state machine needs a
-    // moment before it accepts a new configuration.
-    wifiSelfDisconnect = true;
-    wifiSelfDisconnectMs = millis();
-    WiFi.disconnect(false, false);
-    delay(300);
-  }
+  // Quiesce the driver before re-configuring it, whatever it claims: only a
+  // real disconnect clears the in-flight state that blocks begin().
+  wifiSelfDisconnect = true;
+  wifiSelfDisconnectMs = millis();
+  WiFi.disconnect(false, false);
+  delay(250);
   wifiBeginMs = millis();
   wifiSawNoAp = false;
   const char* ssid = wifiProfileSsid(currentWifiProfile);
   const char* pass = wifiProfilePassword(currentWifiProfile);
-  for (uint8_t attempt = 0; attempt < 3; attempt++) {
+  for (uint8_t attempt = 0; attempt < 4; attempt++) {
     if (WiFi.begin(ssid, pass)) return;
-    delay(300);
+    delay(400);
   }
-  Serial.println("Wi-Fi: begin() refused three times");
+  Serial.println("Wi-Fi: begin() refused four times");
 }
 
 // РџСЂРёРЅСѓРґРёС‚РµР»СЊРЅРѕРµ РїРµСЂРµРїРѕРґРєР»СЋС‡РµРЅРёРµ Wi-Fi РёР· РєРѕРЅСЃРѕР»Рё: Р±РµР· РїРµСЂРµР·Р°РіСЂСѓР·РєРё РїР»Р°С‚С‹.
@@ -3001,6 +2997,7 @@ static void connectWifiProfile(bool rotateProfile = false) {
 void wifiForceReconnect() {
   Serial.println("Wi-Fi: forced re-association");
   wifiKicks++;
+  wifiBeginMs = 0;   // a forced reconnect must not be blocked by the guard
   wifiSelfDisconnect = true;
   wifiSelfDisconnectMs = millis();
   WiFi.disconnect(false, false);
@@ -3050,6 +3047,7 @@ void applyNetworkSettingsNow() {
     bool changed = (strlen(want) == 0) || (WiFi.SSID() != String(want));
     if (changed || WiFi.status() != WL_CONNECTED) {
       Serial.println("WiFi: profile changed, re-associating without a reboot");
+      wifiBeginMs = 0;   // a settings change must take effect immediately
       connectWifiProfile();
     }
   }
@@ -3463,7 +3461,7 @@ void setup() {
                     WiFi.softAPIP().toString().c_str(), (int)WiFi.getMode());
       Serial.printf("AP status=%d SSID=%s IP=%s\n", (int)WiFi.softAPgetStationNum(),
                     getApSSID(), WiFi.softAPIP().toString().c_str());
-      WiFi.setAutoReconnect(true);
+      WiFi.setAutoReconnect(false);  // manageWiFi() owns re-association; the driver retried the wrong SSID forever and blocked begin()
       connectWifiProfile();
       WiFi.setSleep(false);
       wifiEnabled = true;
@@ -3476,12 +3474,12 @@ void setup() {
         WiFi.mode(WIFI_AP_STA);
         WiFi.setSleep(false);
         WiFi.softAP("LeafControl-Setup");
-        WiFi.setAutoReconnect(true);
+        WiFi.setAutoReconnect(false);  // manageWiFi() owns re-association; the driver retried the wrong SSID forever and blocked begin()
         connectWifiProfile();
         WiFi.setSleep(false);
       } else {
         WiFi.mode(WIFI_STA);
-        WiFi.setAutoReconnect(true);
+        WiFi.setAutoReconnect(false);  // manageWiFi() owns re-association; the driver retried the wrong SSID forever and blocked begin()
         connectWifiProfile();
         WiFi.setSleep(false);
       }
