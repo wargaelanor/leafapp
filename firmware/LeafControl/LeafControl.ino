@@ -28,10 +28,10 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.186"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.187"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: refresh diagnostics, no sweep on refresh"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.251"
+#define LEAF_FIRMWARE_VERSION "FR-2can.252"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: refresh diagnostics, no sweep on refresh"
 #endif
 
@@ -1278,7 +1278,8 @@ void handleApiStatus() {
       "\"tpms\":[%.0f,%.0f,%.0f,%.0f],\"tpmsok\":%d,\"rq\":%lu,\"rs\":%lu},"
     "\"gps\":{\"lat\":%.5f,\"lon\":%.5f,\"age\":%lu},"
     "\"heap_min\":%lu,\"status_max_ms\":%lu,"
-    "\"wifi_drop_up\":%lu,\"wifi_drop_heap\":%lu,\"prev_rst\":%u,"
+    "\"wifi_drop_up\":%lu,\"wifi_drop_heap\":%lu,\"prev_rst\":%u,\"srv_tls\":%d,"
+    "\"lan_base\":\"%s\","
     "\"server_age\":%ld}",
     LEAF_FIRMWARE_VERSION, LEAF_FIRMWARE_DESCRIPTION, BOARD_NAME,
     currentSOC, cabinTemp, (isChargingNow || tripLogIsCharging()) ? 1 : 0, chargerStateStr(currentChargerState),
@@ -1352,6 +1353,7 @@ void handleApiStatus() {
     (unsigned long)(gpsValid ? gAge / 1000UL : 0UL),
     (unsigned long)heapMin, (unsigned long)statusMaxMs,
     (unsigned long)wifiDropUpS, (unsigned long)wifiDropHeap, (unsigned)prevResetReason,
+    serverApiLastTls(), serverApiLanBase(),
     (long)(serverApiLastOkMs() ? (millis() - serverApiLastOkMs()) / 1000UL : -1L));
   if (jsonLength < 0 || (size_t)jsonLength >= sizeof(json)) {
     Serial.printf("[status] JSON overflow: required=%d capacity=%u\n", jsonLength, (unsigned)sizeof(json));

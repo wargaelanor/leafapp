@@ -29,6 +29,8 @@ bool serverApiReady();
 
 // millis() последнего успешного обмена с сервером; 0 — обмена ещё не было.
 unsigned long serverApiLastOkMs();
+// Транспорт последнего запроса: 1 — TLS, 0 — обычный HTTP, -1 — ещё не было.
+int serverApiLastTls();
 
 // Логин/пароль, которые плата выдала при первом запуске (для показа в UI).
 const char* serverApiLogin();

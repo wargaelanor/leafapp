@@ -406,23 +406,42 @@ static void lanNoteNetFail() {
 // на плате, где heap в обрез.
 static char httpBuf[4097];
 
+// Последний транспорт, которым плата ходила на сервер: 1 — TLS, 0 — обычный
+// HTTP. Отдаётся в /api/status: без этого «сервер не отвечает» не отличить от
+// «TLS не влез в память».
+static volatile int8_t lastSrvTls = -1;
+
+// Адрес сервера для запроса. TLS-рукопожатию нужен один непрерывный блок
+// ~46 КБ; на T-2CAN (PSRAM отключена из-за SIM800) свободно 38 КБ, поэтому
+// каждая попытка съедала 26 КБ, падала и фрагментировала heap — а это уже
+// роняло и веб-страницу, и Wi-Fi. Если блок не влезает, идём обычным HTTP на
+// служебный порт сервера (8090) — он отдаёт /api/device/* и прошивки.
+static String effectiveBase() {
+  if (lanPathActive()) {
+    lastSrvTls = 0;
+    return String(cfgLan);
+  }
+  if (ESP.getMaxAllocHeap() < 46000UL && strncmp(cfgBase, "https://", 8) == 0) {
+    String host;
+    uint16_t port = 443;
+    String path;
+    splitUrl(cfgBase, host, port, path);
+    lastSrvTls = 0;
+    return String("http://") + host + ":8090";   // LEAF_PLAIN_PORT
+  }
+  lastSrvTls = 1;
+  return String(cfgBase);
+}
+
+int serverApiLastTls() { return lastSrvTls; }
+
 static int request(const char* method, const String& pathAndQuery, const char* body,
                    String& response, unsigned long timeoutMs = 2500, bool quick = false) {
   String host, basePath;
   uint16_t port = 443;
+  String base = effectiveBase();
+  bool tls = splitUrl(base.c_str(), host, port, basePath);
   bool lan = lanPathActive();
-  // TLS needs one contiguous block of about 48 KB. A board without PSRAM can
-  // have 90 KB free and still fail every handshake with "SSL - Memory
-  // allocation failed", which left it unable to sync at all. When a LAN address
-  // in our own subnet is configured, use it instead of burning a request on a
-  // hopeless TLS try. A foreign address is never used: an unknown LAN base must
-  // not become the destination.
-  if (!lan && ESP.getMaxAllocHeap() < 46000UL &&
-      strncmp(cfgBase, "https://", 8) == 0 && lanHostInSameSubnet()) {
-    lan = true;
-    Serial.println("[srv] TLS block too small, using the plain LAN path");
-  }
-  bool tls = splitUrl(lan ? cfgLan : cfgBase, host, port, basePath);
   const unsigned long attemptMs = quick ? 1200 : timeoutMs;
 
   WiFiClientSecure secure;
@@ -1417,8 +1436,8 @@ static int requestBinary(const String& pathAndQuery, const char* file,
                          size_t off, size_t len, String& response) {
   String host, basePath;
   uint16_t port = 443;
-  bool lan = lanPathActive();
-  bool tls = splitUrl(lan ? cfgLan : cfgBase, host, port, basePath);
+  String base = effectiveBase();
+  bool tls = splitUrl(base.c_str(), host, port, basePath);
 
   // Свой клиент на каждый вызов: так mbedTLS освобождает и контекст, и
   // буферы, и heap возвращается к исходному. Постоянный клиент держал ~12 КБ
