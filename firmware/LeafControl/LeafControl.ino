@@ -28,11 +28,11 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.187"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: refresh diagnostics, no sweep on refresh"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.188"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: BMS wait no longer blocks the web server, stall log"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.252"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: refresh diagnostics, no sweep on refresh"
+#define LEAF_FIRMWARE_VERSION "FR-2can.253"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: BMS wait no longer blocks the web server, stall log"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -216,6 +216,22 @@ static const char* crashPhaseName(uint8_t phase) {
     case 21: return "sleep";
     default: return "";
   }
+}
+
+// Мини-журнал зависаний цикла: где именно loop() простоял долго. Без него
+// «нажал обновить — плата пропала» не отличить от перезагрузки, а по имени
+// leaf.local виноват может быть и mDNS, и зависший веб-сервер.
+struct StallEntry { uint16_t ms; uint8_t phase; };
+static StallEntry stalls[8];
+static uint8_t stallCount = 0;
+static uint16_t stallMaxMs = 0;
+
+static void recordStall(uint32_t gapMs, uint8_t phase) {
+  if (gapMs > 65535UL) gapMs = 65535UL;
+  stalls[stallCount % 8].ms = (uint16_t)gapMs;
+  stalls[stallCount % 8].phase = phase;
+  stallCount++;
+  if (gapMs > stallMaxMs) stallMaxMs = (uint16_t)gapMs;
 }
 
 static void loadWifiStats() {
@@ -1231,7 +1247,22 @@ void handleApiStatus() {
   uint32_t gAge = 0;
   bool gpsValid = modemGpsFix(&gLat, &gLon, &gAlt, &gSpd, &gAge);
   SimTrafficInfo simInfo = simTrafficInfo();
-  char json[3800];
+  char json[4000];
+  // Stall ring buffer as a compact array: phase name + milliseconds.
+  char stallJson[260];
+  stallJson[0] = '\0';
+  {
+    size_t off = 0;
+    uint8_t n = stallCount < 8 ? stallCount : 8;
+    for (uint8_t i = 0; i < n; i++) {
+      const StallEntry& e = stalls[(stallCount - n + i) % 8];
+      int w = snprintf(stallJson + off, sizeof(stallJson) - off, "%s{\"p\":%u,\"ms\":%u}",
+                       off ? "," : "", (unsigned)e.phase, (unsigned)e.ms);
+      if (w <= 0 || off + (size_t)w >= sizeof(stallJson) - 2) break;
+      off += (size_t)w;
+    }
+    stallJson[off] = '\0';
+  }
   char h1db[26], h5bc[26], h7bb[26], h79a[26], h5c0[26], h1dba[26];
   jsonHexPayload(0x1DB, h1db, sizeof(h1db));
   jsonHexPayload(0x5BC, h5bc, sizeof(h5bc));
@@ -1279,7 +1310,7 @@ void handleApiStatus() {
     "\"gps\":{\"lat\":%.5f,\"lon\":%.5f,\"age\":%lu},"
     "\"heap_min\":%lu,\"status_max_ms\":%lu,"
     "\"wifi_drop_up\":%lu,\"wifi_drop_heap\":%lu,\"prev_rst\":%u,\"srv_tls\":%d,"
-    "\"lan_base\":\"%s\","
+    "\"lan_base\":\"%s\",\"mdns\":%d,\"stall_max\":%u,\"stalls\":[%s],"
     "\"server_age\":%ld}",
     LEAF_FIRMWARE_VERSION, LEAF_FIRMWARE_DESCRIPTION, BOARD_NAME,
     currentSOC, cabinTemp, (isChargingNow || tripLogIsCharging()) ? 1 : 0, chargerStateStr(currentChargerState),
@@ -1354,10 +1385,29 @@ void handleApiStatus() {
     (unsigned long)heapMin, (unsigned long)statusMaxMs,
     (unsigned long)wifiDropUpS, (unsigned long)wifiDropHeap, (unsigned)prevResetReason,
     serverApiLastTls(), serverApiLanBase(),
+    mdnsUp ? 1 : 0, (unsigned)stallMaxMs, stallJson,
     (long)(serverApiLastOkMs() ? (millis() - serverApiLastOkMs()) / 1000UL : -1L));
   if (jsonLength < 0 || (size_t)jsonLength >= sizeof(json)) {
-    Serial.printf("[status] JSON overflow: required=%d capacity=%u\n", jsonLength, (unsigned)sizeof(json));
-    server.send(500, "application/json", "{\"error\":\"status_too_large\"}");
+    // Never answer 500 here: the page treats a failed status as "board is
+    // gone" and blanks every tile. A short but valid status keeps the UI
+    // alive (it just shows fewer values) while the reason is logged.
+    Serial.printf("[status] JSON overflow: required=%d capacity=%u\n",
+                  jsonLength, (unsigned)sizeof(json));
+    char fallback[512];
+    int fl = snprintf(fallback, sizeof(fallback),
+                      "{\"fw\":\"%s\",\"board\":\"%s\",\"soc\":%.1f,\"charging\":%d,"
+                      "\"hvac\":%d,\"lock\":%d,\"on\":%d,\"heap_min\":%lu,"
+                      "\"status_max_ms\":%lu,\"stall_max\":%u,\"mdns\":%d,"
+                      "\"server_age\":%ld,\"truncated\":1}",
+                      LEAF_FIRMWARE_VERSION, BOARD_NAME, currentSOC,
+                      (isChargingNow || tripLogIsCharging()) ? 1 : 0,
+                      isHvacOn ? 1 : 0, (int)lockState, (int)evData.vehicleOn,
+                      (unsigned long)heapMin, (unsigned long)statusMaxMs,
+                      (unsigned)stallMaxMs, mdnsUp ? 1 : 0,
+                      (long)(serverApiLastOkMs() ? (millis() - serverApiLastOkMs()) / 1000UL : -1L));
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "application/json", fallback);
+    (void)fl;
     return;
   }
   server.sendHeader("Cache-Control", "no-store");
@@ -3721,6 +3771,9 @@ for (size_t i = 0; i < WEBAPP_ASSET_COUNT; i++) {
   setupComplete = true;
 }
 
+// Мини-журнал зависаний цикла объявлен выше (recordStall), рядом с остальной
+// диагностикой: он нужен и обработчику /api/status.
+
 void loop() {
   gLoopBeat++;
   loopHeartbeatMs = millis();
@@ -3734,6 +3787,10 @@ void loop() {
     uint32_t nowTick = loopHeartbeatMs;
     uint32_t gap = nowTick - lastLoopTickMs;
     if (lastLoopTickMs != 0 && gap > maxLoopGapMs) maxLoopGapMs = gap;
+    // Record every stall above 400 ms with the phase that was running. This is
+    // what tells "the board rebooted" apart from "one subsystem blocked the
+    // loop for 3 s while the page waited".
+    if (lastLoopTickMs != 0 && gap > 400UL) recordStall(gap, crashPhase);
     lastLoopTickMs = nowTick;
   }
   static uint16_t lastPublishedHvacMinutes = 0;

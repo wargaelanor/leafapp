@@ -317,6 +317,11 @@ static uint16_t bmsExpectedLength = 0;
 static uint16_t bmsReceivedLength = 0;
 static uint8_t bmsNextFrame = 1;
 static unsigned long bmsQueryStartedMs = 0;
+// Progress tracking for a BMS transfer in flight: used to re-send ISO-TP flow
+// control when the LBC stops mid-reply. Kept as file state so the loop never
+// has to block waiting for the whole answer.
+static uint16_t bmsProgressLen = 0;
+static unsigned long bmsProgressMs = 0;
 static unsigned long lastBmsQueryMs = 0;
 // OVMS polls four ZE1 groups: 0x01 battery (SOC/Hx/Ah), 0x02 cells,
 // 0x04 temperatures, 0x61 SOH. Rotating through all of them gives the same
@@ -1183,6 +1188,21 @@ void manageBmsDiagnostics(unsigned long currentTimeMs) {
             bmsFailCount++;
             bmsGroupDone(false);
             finishBmsQuery();
+            return;
+        }
+        // Some LBC firmware stops mid-transfer and waits for another flow
+        // control. Re-send it from here (a few milliseconds of work) instead
+        // of holding the loop until the whole reply is assembled: that wait
+        // blocked the web server for up to 1.5 s per group, and a page request
+        // arriving in that window made the board look unreachable.
+        if (bmsLastReceivedLength() != bmsProgressLen) {
+            bmsProgressLen = bmsLastReceivedLength();
+            bmsProgressMs = currentTimeMs;
+        } else if (bmsProgressMs != 0 && currentTimeMs - bmsProgressMs > 60) {
+            const uint8_t continueFlow[8] = {0x30, 0x00, 0x00, 0, 0, 0, 0, 0};
+            if (sendCAN(0x79B, continueFlow, sizeof(continueFlow))) {
+                bmsProgressMs = currentTimeMs;
+            }
         }
         return;
     }
@@ -1232,30 +1252,14 @@ void manageBmsDiagnostics(unsigned long currentTimeMs) {
         lastBmsQueryMs = currentTimeMs;
         bmsRequestCount++;
         Serial.printf("BMS diagnostic group 0x%02X requested on OBD CAN\n", group);
-        // Hold the loop on CAN reception until the reply is assembled. Some
-        // LBC firmware stops after an internal block and waits for another
-        // flow control, so re-send it whenever progress stalls. If nothing at
-        // all arrives, give up quickly instead of stalling the loop.
-        uint32_t waitStart = millis();
-        uint32_t respAtStart = bmsResponseCount;
-        uint16_t lastProgress = bmsLastReceivedLength();
-        uint32_t lastChange = millis();
-        while (bmsQuery != BmsQuery::NONE) {
-            uint32_t elapsed = millis() - waitStart;
-            bool gotSomething = bmsResponseCount > respAtStart;
-            if (elapsed >= (gotSomething ? 1500u : 300u)) break;
-            canDrainFor(5);
-            uint16_t now = bmsLastReceivedLength();
-            if (now != lastProgress) {
-                lastProgress = now;
-                lastChange = millis();
-            } else if (millis() - lastChange > 60) {
-                const uint8_t continueFlow[8] = {0x30, 0x00, 0x00, 0, 0, 0, 0, 0};
-                if (sendCAN(0x79B, continueFlow, sizeof(continueFlow))) {
-                    lastChange = millis();
-                }
-            }
-        }
+        // A short drain only. The reply is assembled by the main loop's CAN
+        // reader; holding this loop until the whole transfer finished blocked
+        // the web server (a page request during that wait made the board look
+        // unreachable). Flow control on a stalled transfer is re-sent from the
+        // in-flight branch above.
+        bmsProgressLen = bmsLastReceivedLength();
+        bmsProgressMs = currentTimeMs;
+        canDrainFor(20);
     }
 #endif
 }
