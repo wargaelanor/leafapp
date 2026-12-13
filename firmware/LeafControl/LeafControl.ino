@@ -28,11 +28,11 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.188"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: BMS wait no longer blocks the web server, stall log"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.189"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: per-phase loop timing, BMS wait non-blocking"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.253"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: BMS wait no longer blocks the web server, stall log"
+#define LEAF_FIRMWARE_VERSION "FR-2can.254"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: per-phase loop timing, BMS wait non-blocking"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -233,6 +233,26 @@ static void recordStall(uint32_t gapMs, uint8_t phase) {
   stallCount++;
   if (gapMs > stallMaxMs) stallMaxMs = (uint16_t)gapMs;
 }
+
+// Замер каждой фазы цикла: максимум миллисекунд, который фаза занимала за
+// проход. Нужен, чтобы найти «кто держит loop()», а не гадать по общему
+// времени прохода.
+static uint8_t phaseCur = 0;
+static uint32_t phaseStartMs = 0;
+static uint16_t phaseMaxMs[24] = {0};
+
+static void phaseMark(uint8_t p) {
+  uint32_t now = millis();
+  if (phaseCur && phaseCur < 24) {
+    uint32_t d = now - phaseStartMs;
+    if (d > 65535UL) d = 65535UL;
+    if (d > phaseMaxMs[phaseCur]) phaseMaxMs[phaseCur] = (uint16_t)d;
+  }
+  phaseCur = p;
+  phaseStartMs = now;
+}
+
+#define PHASE(n) do { crashPhase = (uint8_t)(n); phaseMark((uint8_t)(n)); } while (0)
 
 static void loadWifiStats() {
   Preferences prefs;
@@ -1263,6 +1283,19 @@ void handleApiStatus() {
     }
     stallJson[off] = '\0';
   }
+  // Worst time per loop phase: "who holds the loop", by phase number.
+  char pmaxJson[180];
+  pmaxJson[0] = '\0';
+  {
+    size_t off = 0;
+    for (uint8_t p = 1; p <= 21; p++) {
+      int w = snprintf(pmaxJson + off, sizeof(pmaxJson) - off, "%s%u",
+                       off ? "," : "", (unsigned)phaseMaxMs[p]);
+      if (w <= 0 || off + (size_t)w >= sizeof(pmaxJson) - 2) break;
+      off += (size_t)w;
+    }
+    pmaxJson[off] = '\0';
+  }
   char h1db[26], h5bc[26], h7bb[26], h79a[26], h5c0[26], h1dba[26];
   jsonHexPayload(0x1DB, h1db, sizeof(h1db));
   jsonHexPayload(0x5BC, h5bc, sizeof(h5bc));
@@ -1311,6 +1344,7 @@ void handleApiStatus() {
     "\"heap_min\":%lu,\"status_max_ms\":%lu,"
     "\"wifi_drop_up\":%lu,\"wifi_drop_heap\":%lu,\"prev_rst\":%u,\"srv_tls\":%d,"
     "\"lan_base\":\"%s\",\"mdns\":%d,\"stall_max\":%u,\"stalls\":[%s],"
+    "\"pmax\":[%s],"
     "\"server_age\":%ld}",
     LEAF_FIRMWARE_VERSION, LEAF_FIRMWARE_DESCRIPTION, BOARD_NAME,
     currentSOC, cabinTemp, (isChargingNow || tripLogIsCharging()) ? 1 : 0, chargerStateStr(currentChargerState),
@@ -1385,7 +1419,7 @@ void handleApiStatus() {
     (unsigned long)heapMin, (unsigned long)statusMaxMs,
     (unsigned long)wifiDropUpS, (unsigned long)wifiDropHeap, (unsigned)prevResetReason,
     serverApiLastTls(), serverApiLanBase(),
-    mdnsUp ? 1 : 0, (unsigned)stallMaxMs, stallJson,
+    mdnsUp ? 1 : 0, (unsigned)stallMaxMs, stallJson, pmaxJson,
     (long)(serverApiLastOkMs() ? (millis() - serverApiLastOkMs()) / 1000UL : -1L));
   if (jsonLength < 0 || (size_t)jsonLength >= sizeof(json)) {
     // Never answer 500 here: the page treats a failed status as "board is
@@ -3808,7 +3842,7 @@ void loop() {
     delay(100);
     ESP.restart();
   }
-  crashPhase = 1;
+  PHASE(1);
   server.handleClient();
   // No DNS polling: AsyncUDP delivers queries through its own callback.
   // Settings changed by the server arrive in the network task, which never
@@ -3818,7 +3852,7 @@ void loop() {
     cfgRadioClear();
     applyNetworkSettingsNow();
   }
-  crashPhase = 3;
+  PHASE(3);
   modemTick();
   simTrafficTick();
   if (wifiEnabled && WiFi.status() == WL_CONNECTED) {
@@ -3826,16 +3860,16 @@ void loop() {
     if (arduinoOtaBegun) ArduinoOTA.handle();
   }
   if (!otaInProgress) {
-    crashPhase = 5;
+    PHASE(5);
     canMaintainBus();
     readAndHandleCANMessage();
     manageEvCAN();
-    crashPhase = 8;
+    PHASE(8);
     manageBmsDiagnostics(millis());
     manageVinQuery(millis());
     manageVinObdProbe(millis());
     manageUdsTier1(millis());
-    crashPhase = 11;
+    PHASE(11);
     tripLogTick();
     // CAN-сессии для разбора: пишутся, пока машина живёт (поездка, климат,
     // зарядка) и ещё 5 минут после; затем уходят на сервер и удаляются.
@@ -3847,7 +3881,7 @@ void loop() {
     // clients stayed on "no" through whole charges when the gateway slept.
     // When the CAR-CAN flag is active it drives the publishing itself (with
     // the detailed states); only fill the gap when it is silent.
-    crashPhase = 13;
+    PHASE(13);
     CanSeqResult seqRes = manageCANSequence(millis());
     if (seqRes == CanSeqResult::WAKE_SUCCESS) {
         Serial.println("### Car is awake! ###");
@@ -3902,20 +3936,24 @@ void loop() {
     manageHvacSessionKeepalive(millis(), hvacTimerEndsMs != 0);
   }
   hvacOnFrameTick();
-  crashPhase = 15;
+  PHASE(15);
   manageWiFi();
   // Связь с собственным сервером: состояние, очередь команд, история.
   if (!otaInProgress && getRemoteTransport() == RemoteTransport::SERVER) {
-    crashPhase = 16;
+    PHASE(16);
     serverApiTick();          // один раз поднимает сетевой поток
   }
   // Команды с сервера исполняются здесь, в основном цикле: CAN, веб-сервер и
   // кнопки никогда не ждут TLS-рукопожатия.
+  PHASE(17);
   serverApiCommandPump();
+  PHASE(18);
   processSerialInput();
+  PHASE(19);
   managePendingPublishes();
-  crashPhase = 20;
+  PHASE(20);
   manageChargeLimit();
+  PHASE(21);  // tail: power save
 
   // --- Power save: deep sleep after idle period ---
   // Never sleep while charging or running remote climate
