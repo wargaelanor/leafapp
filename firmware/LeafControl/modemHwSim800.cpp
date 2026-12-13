@@ -598,6 +598,9 @@ bool hwPrepareVoiceCalls() {
 bool hwIncomingCaller(String* number, uint32_t timeoutMs) {
   if (passthroughActive) tcpClient.stop();
   unsigned long started = millis();
+  // A short timeout means "one quick look": the caller polls this from the main
+  // loop, and retrying inside that loop for 700 ms starved the web server.
+  const bool single = timeoutMs <= 200;
   while (millis() - started < timeoutMs) {
     String response;
     uint32_t remaining = timeoutMs - (millis() - started);
@@ -615,6 +618,7 @@ bool hwIncomingCaller(String* number, uint32_t timeoutMs) {
         return true;
       }
     }
+    if (single) break;
     delay(100);
   }
   return false;

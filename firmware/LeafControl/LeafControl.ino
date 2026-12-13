@@ -28,11 +28,11 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.189"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: per-phase loop timing, BMS wait non-blocking"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.190"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: call poll no longer blocks the loop (web server responsive)"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.254"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: per-phase loop timing, BMS wait non-blocking"
+#define LEAF_FIRMWARE_VERSION "FR-2can.255"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: call poll no longer blocks the loop (web server responsive)"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).

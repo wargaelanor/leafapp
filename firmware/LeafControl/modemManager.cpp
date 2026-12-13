@@ -17,6 +17,10 @@ static const uint32_t ATTACH_SIM_TIMEOUT_MS = 15000;
 static const uint32_t ATTACH_NET_TIMEOUT_MS = 120000;
 static const uint8_t SIM800_RI_PIN = MODEM_RI_PIN;
 static const uint32_t CALL_POLL_MS = 1000;
+// When the ring pin is not asserted there is nothing to catch: the RI line goes
+// low on the first ring, so a slow fallback poll is enough. Polling AT+CLCC
+// every second used to block the main loop for ~700 ms per pass.
+static const uint32_t CALL_POLL_IDLE_MS = 3000;
 // In call-only mode the modem is polled rarely unless the RI line says a call
 // is coming in; the module itself can sleep in between.
 static const uint32_t CALL_POLL_SLOW_MS = 15000;
@@ -392,11 +396,19 @@ void modemTick() {
     // lets the module stay in its own sleep mode between calls; without a ring
     // the modem is polled rarely instead of every second.
     bool ringing = (digitalRead(SIM800_RI_PIN) == LOW);
-    unsigned long pollMs = callOnlyMode() ? CALL_POLL_SLOW_MS : CALL_POLL_MS;
-    if (ringing || now - lastCallPollMs >= pollMs) {
+    unsigned long pollMs = callOnlyMode() ? CALL_POLL_SLOW_MS
+                                          : (ringing ? CALL_POLL_MS : CALL_POLL_IDLE_MS);
+    // While the ring pin is asserted, look twice a second; otherwise on the slow
+    // fallback. Every poll costs one short AT+CLCC in the main loop.
+    unsigned long due = ringing ? 500UL : pollMs;
+    if (now - lastCallPollMs >= due) {
       lastCallPollMs = now;
       String caller;
-      if (modem800::hwIncomingCaller(&caller, 700)) {
+      // One short AT+CLCC, not a 700 ms retry loop: this runs in the main loop
+      // and that wait starved the web server — every page request could wait
+      // most of a second, and a page load with several requests looked like the
+      // board had vanished. The ring pin still reports a call immediately.
+      if (modem800::hwIncomingCaller(&caller, 150)) {
         pendingCaller = caller;
         Serial.printf("[call] incoming caller %s detected by AT+CLCC\n", caller.c_str());
         startTask(callTask);
