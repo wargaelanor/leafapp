@@ -678,6 +678,50 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len([x for x in sessions["sessions"] if x["kind"] == "trip"]), 1)
 
+    def test_climate_history_is_separate_from_trips(self):
+        t = app.now()
+        with app.db_lock, app.db() as c:
+            uid = c.execute(
+                "INSERT INTO users(username,pass_hash,role,created_at) VALUES(?,?,?,?)",
+                ("climate-owner", app.hash_password("test-password"), "owner", t),
+            ).lastrowid
+            c.execute(
+                "INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                ("climate-cookie", uid, t, t + 600),
+            )
+            did = c.execute(
+                "INSERT INTO devices(serial,login,device_token,owner_id,status,created_at,last_seen)"
+                " VALUES(?,?,?,?,?,?,?)",
+                ("climate-board", "climate-board", "climate-token", uid,
+                 "active", t, t),
+            ).lastrowid
+            for kind, start in (("trip", t - 5000), ("climate", t - 3000)):
+                c.execute(
+                    "INSERT INTO dev_sessions(device_id,kind,started_at,ended_at,duration_s,"
+                    "distance_km,energy_kwh,soc_start,soc_end,meta)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (did, kind, start, start + 600, 600, 10.0 if kind == "trip" else 0.0,
+                     2.0, 60, 58,
+                     json.dumps({"kind": kind, "device": did})),
+                )
+        auth = {"Cookie": "leaf_session=climate-cookie"}
+        status, trips, _ = self.request("GET", "/api/trips", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertEqual([r["kind"] for r in trips], ["trip"])
+        status, climate, _ = self.request("GET", "/api/climate", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertEqual([r["kind"] for r in climate], ["climate"])
+        status, result, _ = self.request(
+            "POST", "/api/history/clear", {"scope": "climate", "device": did}, headers=auth)
+        self.assertEqual((status, result["ok"]), (200, True))
+        status, climate, _ = self.request("GET", "/api/climate", headers=auth)
+        self.assertEqual(climate, [])
+        status, trips, _ = self.request("GET", "/api/trips", headers=auth)
+        self.assertEqual([r["kind"] for r in trips], ["trip"])
+        status, clears, _ = self.request("GET", "/api/history-state", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertIn("climate", clears["clears"])
+
     def test_flash_text_and_static_path_boundary(self):
         with open(os.path.join(app.WEB_DIR, "flash.html"), encoding="utf-8") as f:
             text = f.read()

@@ -733,6 +733,10 @@ body.demo .demo-banner{display:block}
         <div class="cell"><div class="num" id="ts-kwh">0</div><div class="lbl">кВт·ч</div></div>
         <div class="cell" onclick="openTariff()" title="Нажмите, чтобы задать тариф"><div class="num" id="ts-rub">—</div><div class="lbl">₽</div></div>
       </div>
+      <div style="display:flex;gap:8px;padding:10px 16px 0" id="hist-scope-row">
+        <button class="pill-btn" id="hs-trips" onclick="setHistScope('trip')">Поездки</button>
+        <button class="pill-btn" id="hs-climate" onclick="setHistScope('climate')" style="opacity:.55">Климат</button>
+      </div>
       <div class="trip-active-banner" id="trip-active-banner"><i></i><span>Идёт поездка…</span></div>
       <div class="trip-toggle" id="trip-toggle" onclick="toggleTracks()">
         <div class="mi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 20l-6-2V4l6 2m0 14l6-2m-6 2V6m6 12l6 2V6l-6-2m0 14V4M9 6l6-2"/></svg></div>
@@ -1906,6 +1910,26 @@ async function boardTrips(){
     points: []
   })).filter(t => t.startMs > 0 && t.endMs >= t.startMs);
 }
+async function boardClimate(){
+  const r = await fetch('/api/climate', {cache:'no-store'});
+  if(!r.ok) return [];
+  const rows = await r.json();
+  return (Array.isArray(rows) ? rows : []).map(x => ({
+    id: 'c' + x.s,
+    startMs: (+x.s || 0) * 1000,
+    endMs: (+x.e || +x.s || 0) * 1000,
+    distKm: 0,
+    energyWh: +x.w || 0,
+    whDay: (x.wd != null ? +x.wd : undefined),
+    whNight: (x.wn != null ? +x.wn : undefined),
+    maxSpd: 0,
+    startSoc: (x.s0 >= 0 ? +x.s0 : null),
+    endSoc: (x.s1 >= 0 ? +x.s1 : null),
+    endReason: x.r || '',
+    kind: 'climate',
+    points: []
+  })).filter(t => t.startMs > 0 && t.endMs >= t.startMs);
+}
 async function boardCharges(){
   const r = await fetch('/api/charges', {cache:'no-store'});
   if(!r.ok) throw new Error('http ' + r.status);
@@ -2186,23 +2210,57 @@ function fmtDur(sec){
   if(m>0) return m+' мин';
   return sec+' с';
 }
+let histScope='trip';
+window.histScope='trip';
+function setHistScope(v){
+  histScope=v; window.histScope=v;
+  const t=$('hs-trips'), c=$('hs-climate');
+  if(t) t.style.opacity = v==='trip' ? '1' : '.55';
+  if(c) c.style.opacity = v==='climate' ? '1' : '.55';
+  refreshTripsScreen();
+}
+function setSummaryLabels(a,b){
+  document.querySelectorAll('#screen-trips .trip-summary .lbl').forEach((el,i)=>{
+    if(i===0) el.textContent=a;
+    if(i===1) el.textContent=b;
+  });
+}
 async function refreshTripsScreen(){
   const banner=$('trip-active-banner');
-  if(banner) banner.classList.toggle('show', !!trip);
+  if(banner) banner.classList.toggle('show', !!trip && histScope!=='climate');
+  if(histScope==='climate'){
+    let allC=[]; try{ allC=await boardClimate(); }catch(e){ allC=[]; }
+    allC.sort((a,b)=>b.startMs-a.startMs);
+    const totalWh=allC.reduce((s,t)=>s+(t.energyWh||0),0);
+    const totalSec=allC.reduce((s,t)=>s+Math.max(0,(t.endMs||0)-(t.startMs||0))/1000,0);
+    $('ts-total').textContent=allC.length;
+    $('ts-km').textContent=(totalSec/3600).toFixed(1);
+    $('ts-kwh').textContent=(totalWh/1000).toFixed(2);
+    $('ts-rub').textContent=summaryRub(allC);
+    setSummaryLabels('сессий', 'часов');
+    const list=$('trip-list'); if(!list) return;
+    if(!allC.length){ list.innerHTML=''; $('trip-empty').style.display='block'; $('trip-clear').style.display='none'; return; }
+    $('trip-empty').style.display='none'; $('trip-clear').style.display='block';
+    list.innerHTML=allC.map(t=>renderTripItem(t,true)).join('');
+    return;
+  }
   if(!tripDB) return;
   const all=await tripGetAll();
   all.sort((a,b)=>b.startMs-a.startMs);
-  const done=all.filter(t=>t.endMs!=null);
+  const done=all.filter(t=>t.endMs!=null && t.kind!=='climate');
   const totalKm=done.reduce((s,t)=>s+(t.distKm||0),0);
   const totalWh=done.reduce((s,t)=>s+(t.energyWh||0),0);
   $('ts-total').textContent=done.length;
   $('ts-km').textContent=totalKm.toFixed(1);
   $('ts-kwh').textContent=(totalWh/1000).toFixed(2);
   $('ts-rub').textContent=summaryRub(done);
+  setSummaryLabels('поездок', 'всего км');
   const list=$('trip-list'); if(!list) return;
   if(!done.length){ list.innerHTML=''; $('trip-empty').style.display='block'; $('trip-clear').style.display='none'; return; }
   $('trip-empty').style.display='none'; $('trip-clear').style.display='block';
-  list.innerHTML=done.map(t=>{
+  list.innerHTML=done.map(t=>renderTripItem(t,false)).join('');
+}
+function renderTripItem(t,isClimate){
     const d=new Date(t.startMs);
     const dstr=d.toLocaleDateString('ru-RU',{day:'2-digit',month:'short'})+' '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
     const dur=(t.endMs-t.startMs)/1000;
@@ -2227,28 +2285,34 @@ async function refreshTripsScreen(){
       if(t.cellWeak!=null) cellStr+=' · №'+t.cellWeak;
       cellStr+='</span>';
     }
+    const title = (isClimate || t.kind === 'climate') ? '\u2744 \u041a\u043b\u0438\u043c\u0430\u0442 \u00b7 ' : '\ud83d\ude97 \u041f\u043e\u0435\u0437\u0434\u043a\u0430 \u00b7 ';
+    const kmCell = isClimate ? '' : '<span><span class="m-val">'+(t.distKm||0).toFixed(1)+'</span> \u043a\u043c</span>';
     return '<div class="trip-item">'+
-      '<div class="t-head"><span class="t-date">'+(t.kind === 'climate' ? '❄ Климат · ' : '🚗 Поездка · ')+dstr+'</span><span class="t-dur">'+fmtDur(dur)+'</span></div>'+
-      '<div class="t-metrics"><span><span class="m-val">'+(t.distKm||0).toFixed(1)+'</span> км</span>'+
+      '<div class="t-head"><span class="t-date">'+title+dstr+'</span><span class="t-dur">'+fmtDur(dur)+'</span></div>'+
+      '<div class="t-metrics">'+kmCell+
       spdCell+
-      '<span><span class="m-val">'+kwh.toFixed(2)+'</span> кВт·ч</span>'+
+      '<span><span class="m-val">'+kwh.toFixed(2)+'</span> \u043a\u0412\u0442\u00b7\u0447</span>'+
       per100Cell+costCell+'</div>'+
-      '<div class="t-meta">'+(socStr?'<span>Заряд: '+socStr+'</span>':'')+cellStr+routeLink+'</div>'+
+      '<div class="t-meta">'+(socStr?'<span>\u0417\u0430\u0440\u044f\u0434: '+socStr+'</span>':'')+cellStr+routeLink+'</div>'+
       track+
       '</div>';
-  }).join('');
 }
 function openTripRoute(lat,lon){
   window.open('https://yandex.ru/maps/?pt='+lon.toFixed(6)+','+lat.toFixed(6)+'&z=15&l=map','_blank');
 }
 async function clearTrips(){
-  if(!confirm('Удалить всю историю поездок?')) return;
+  const climate = histScope==='climate';
+  const q = climate
+    ? 'Удалить всю историю климата?'
+    : 'Удалить всю историю поездок?';
+  if(!confirm(q)) return;
   if(onBoard){
     try{
-      const r = await fetch('/api/trips/clear', {method:'POST', cache:'no-store', headers:{'X-Requested-With':'leaf'}});
+      const r = await fetch(climate ? '/api/climate/clear' : '/api/trips/clear',
+        {method:'POST', cache:'no-store', headers:{'X-Requested-With':'leaf'}});
       if(!r.ok) throw new Error('http '+r.status);
     }catch(e){ toast('Плата не подтвердила очистку'); return; }
-  } else {
+  } else if(!climate) {
     await tripClearAll();
   }
   refreshTripsScreen();

@@ -713,7 +713,7 @@
   }
 
   /* ---------- 3. детали поездок и зарядок ---------- */
-  const store = { trips: [], charges: [] };
+  const store = { trips: [], charges: [], climate: [] };
 
   const origFetch = window.fetch;
   window.fetch = async function (input, init) {
@@ -728,6 +728,12 @@
           list.sort((a, b) => (Number(b.s) || 0) - (Number(a.s) || 0));
           store.trips = list;
         }).catch(() => {});
+      } else if (url.indexOf('/api/climate') >= 0 && (!init || !init.method || init.method === 'GET')) {
+        r.clone().json().then(j => {
+          const list = Array.isArray(j) ? j.slice() : [];
+          list.sort((a, b) => (Number(b.s) || 0) - (Number(a.s) || 0));
+          store.climate = list;
+        }).catch(() => {});
       } else if (url.indexOf('/api/charges') >= 0 && (!init || !init.method || init.method === 'GET')) {
         r.clone().json().then(j => {
           const list = Array.isArray(j) ? j.slice() : [];
@@ -740,7 +746,9 @@
   };
 
   function rangeOf(item, kind) {
-    const list = kind === 'trip' ? store.trips : store.charges;
+    const list = kind === 'trip'
+      ? (window.histScope === 'climate' ? store.climate : store.trips)
+      : store.charges;
     const items = $$('.trip-item', $(kind === 'trip' ? '#screen-trips' : '#screen-charges'));
     const idx = items.indexOf(item);
     if (idx >= 0 && list[idx]) return [list[idx].s, list[idx].e, list[idx]];

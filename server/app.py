@@ -1637,9 +1637,9 @@ class Api(BaseHTTPRequestHandler):
             return self.device_config()
         if path == "/api/status" and method == "GET":
             return self.pwa_status(q)
-        if path in ("/api/trips", "/api/charges") and method == "GET":
+        if path in ("/api/trips", "/api/charges", "/api/climate") and method == "GET":
             return self.pwa_history(path, q)
-        if path in ("/api/trips/clear", "/api/charges/clear") and method == "POST":
+        if path in ("/api/trips/clear", "/api/charges/clear", "/api/climate/clear") and method == "POST":
             u = self.require_user()
             if not u:
                 return
@@ -1647,7 +1647,12 @@ class Api(BaseHTTPRequestHandler):
                 or self.pwa_pick_device(u)
             if not dev:
                 return self.err(404, "device not found")
-            scope = "charges" if path.endswith("charges/clear") else "trips"
+            if path.endswith("charges/clear"):
+                scope = "charges"
+            elif path.endswith("climate/clear"):
+                scope = "climate"
+            else:
+                scope = "trips"
             ts = self.clear_history(dev, scope)
             return self.json(200, {"ok": True, "cleared_at": ts})
         if path == "/api/history/clear" and method == "POST":
@@ -1659,7 +1664,7 @@ class Api(BaseHTTPRequestHandler):
             if not dev:
                 return self.err(404, "device not found")
             scope = str(b.get("scope") or "all")
-            if scope not in ("trips", "charges", "all"):
+            if scope not in ("trips", "climate", "charges", "all"):
                 return self.err(400, "bad scope")
             ts = self.clear_history(dev, scope)
             return self.json(200, {"ok": True, "cleared_at": ts})
@@ -2308,9 +2313,10 @@ class Api(BaseHTTPRequestHandler):
         resurrect the deleted history. A durable command makes the board clear
         its own files even if it is offline at the moment of the clear.
         """
-        kinds = {"trips": ("trip", "climate"),
+        kinds = {"trips": ("trip",),
+                 "climate": ("climate",),
                  "charges": ("charge",),
-                 "all": ("trip", "climate", "charge")}.get(scope, ("trip", "climate"))
+                 "all": ("trip", "climate", "charge")}.get(scope, ("trip",))
         ts = now()
         with db_lock, db() as c:
             for kind in kinds:
@@ -2333,7 +2339,7 @@ class Api(BaseHTTPRequestHandler):
             return self.err(401, "bad device token")
         b = self.body() or {}
         scope = str(b.get("scope") or "all")
-        if scope not in ("trips", "charges", "all"):
+        if scope not in ("trips", "climate", "charges", "all"):
             return self.err(400, "bad scope")
         ts = self.clear_history(dev, scope, board_triggered=True)
         self.json(200, {"ok": True, "cleared_at": ts})
@@ -2552,7 +2558,12 @@ class Api(BaseHTTPRequestHandler):
         d = self.pwa_pick_device(u)
         if not d:
             return self.json(200, [])
-        kind = "trip" if path.endswith("trips") else "charge"
+        if path.endswith("trips"):
+            kind = "trip"
+        elif path.endswith("climate"):
+            kind = "climate"
+        else:
+            kind = "charge"
         with read_db() as c:
             rows = c.execute(
                 "SELECT * FROM dev_sessions WHERE device_id=? AND kind=? "
