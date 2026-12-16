@@ -610,6 +610,21 @@ def canonical_sessions(rows):
                          (bdur > 0 and b1 - b0 > bdur * 2 + 600))
                 if not stale or bkm <= 0 or pkm <= bkm * 1.2:
                     continue
+                # If the phone record already spans the board fragment's SOC
+                # range, both describe the same drive (the board fragment is a
+                # stale duplicate, not a missing earlier leg). Summing would
+                # double-count distance (e.g. 26 km phone + 18 km board = 44 km
+                # for a real ~26 km trip). Only sum when the board clearly
+                # captured a leg the phone did not (non-contained SOC ranges).
+                # Skip this guard when the board SOC rose: that SOC is
+                # unreliable for range comparison (test: stale early fragment).
+                same_soc_trip = False
+                if ps0 >= 0 and ps1 >= 0 and bs0 >= 0 and bs1 >= 0 and not (bs1 > bs0 + 1):
+                    lo0, hi0 = min(ps0, ps1), max(ps0, ps1)
+                    lo1, hi1 = min(bs0, bs1), max(bs0, bs1)
+                    same_soc_trip = (lo0 <= lo1 + 2 and hi0 >= hi1 - 2)
+                if same_soc_trip:
+                    continue
                 merged = dict(phone)
                 # The phone leg is the coherent record; the board fragment's
                 # wall clock can be hours off. Keep the phone time axis and
