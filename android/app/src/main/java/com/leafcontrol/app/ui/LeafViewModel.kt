@@ -130,6 +130,20 @@ class LeafViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun deleteTrip(t: Trip) {
+        viewModelScope.launch {
+            LeafRepo.deleteTrip(t)
+            message.value = "Поездка удалена"
+        }
+    }
+
+    fun deleteCharge(c: Charge) {
+        viewModelScope.launch {
+            LeafRepo.deleteCharge(c)
+            message.value = "Зарядка удалена"
+        }
+    }
+
     fun openSettings() {
         val app = getApplication<Application>()
         try {

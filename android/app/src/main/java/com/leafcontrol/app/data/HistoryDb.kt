@@ -30,7 +30,7 @@ data class Charge(
     val reason: String,
 )
 
-private const val DB_VERSION = 4
+private const val DB_VERSION = 5
 
 // A phone-recorded session and the board's own record of the same session
 // start within a minute of each other; these windows are deliberately loose.
@@ -77,6 +77,22 @@ object HistoryDb {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_charges_source ON charges(source)")
             createSamples(db)
             createSampleRanges(db)
+            createTombstones(db)
+        }
+
+        /**
+         * Records the user explicitly deleted. A plain row delete is not enough:
+         * the next sync would re-insert the same session from the server or the
+         * board. The tombstone makes the deletion stick until the user clears all
+         * history. Keyed by the exact session, so it never blocks a later trip.
+         */
+        private fun createTombstones(db: SQLiteDatabase) {
+            db.execSQL("""CREATE TABLE IF NOT EXISTS deleted_sessions(
+                kind TEXT NOT NULL,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL,
+                PRIMARY KEY(kind, start_ms, end_ms)
+            )""")
         }
 
         private fun createSamples(db: SQLiteDatabase) {
@@ -99,6 +115,7 @@ object HistoryDb {
             }
             if (oldVersion < 3) createSamples(db)
             if (oldVersion < 4) createSampleRanges(db)
+            if (oldVersion < 5) createTombstones(db)
             // Future schema changes: ALTER TABLE ... ADD COLUMN here.
         }
 
@@ -151,6 +168,11 @@ object HistoryDb {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
+            // The user deleted this exact session: never let a sync re-add it.
+            if (isDeleted(db, "trip", t.startMs, t.endMs)) {
+                db.setTransactionSuccessful()
+                return
+            }
             // Плата пишет ту же поездку сама, а сервер ещё и переписывает
             // start/end при слиянии дублей, поэтому PK start_ms не совпадает:
             // без удаления чужих копий одна поездка хранилась и считалась
@@ -180,6 +202,10 @@ object HistoryDb {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
+            if (isDeleted(db, "charge", c.startMs, c.endMs)) {
+                db.setTransactionSuccessful()
+                return
+            }
             val rank = when (c.source) { "server" -> 2; "board" -> 1; else -> 0 }
             if (rank == 1 && overlapping(db, "charges", "'server'", c.startMs, c.endMs)) {
                 db.setTransactionSuccessful()
@@ -200,6 +226,44 @@ object HistoryDb {
             db.endTransaction()
         }
     }
+
+    /** Delete one trip and remember the deletion so a sync cannot restore it. */
+    fun deleteTrip(t: Trip): Int = deleteSession("trip", t.startMs, t.endMs)
+
+    /** Delete one charge and remember the deletion so a sync cannot restore it. */
+    fun deleteCharge(c: Charge): Int = deleteSession("charge", c.startMs, c.endMs)
+
+    private fun deleteSession(kind: String, startMs: Long, endMs: Long): Int {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val table = if (kind == "trip") "trips" else "charges"
+            val removed = db.delete(
+                table,
+                "start_ms = ? AND end_ms = ?",
+                arrayOf(startMs.toString(), endMs.toString()),
+            )
+            db.insertWithOnConflict(
+                "deleted_sessions", null,
+                ContentValues().apply {
+                    put("kind", kind)
+                    put("start_ms", startMs)
+                    put("end_ms", endMs)
+                },
+                SQLiteDatabase.CONFLICT_IGNORE,
+            )
+            db.setTransactionSuccessful()
+            return removed
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun isDeleted(db: SQLiteDatabase, kind: String, startMs: Long, endMs: Long): Boolean =
+        db.rawQuery(
+            "SELECT 1 FROM deleted_sessions WHERE kind=? AND start_ms=? AND end_ms=? LIMIT 1",
+            arrayOf(kind, startMs.toString(), endMs.toString()),
+        ).use { it.moveToFirst() }
 
     /** True when the board already stored a matching trip (MQTT duplicates). */
     fun hasBoardTripNear(startMs: Long, endMs: Long): Boolean = hasBoardNear("trips", startMs, endMs)
@@ -287,6 +351,15 @@ object HistoryDb {
         return out
     }
 
-    fun clearTrips() = helper.writableDatabase.delete("trips", null, null)
-    fun clearCharges() = helper.writableDatabase.delete("charges", null, null)
+    fun clearTrips() {
+        val db = helper.writableDatabase
+        db.delete("trips", null, null)
+        db.delete("deleted_sessions", "kind=?", arrayOf("trip"))
+    }
+
+    fun clearCharges() {
+        val db = helper.writableDatabase
+        db.delete("charges", null, null)
+        db.delete("deleted_sessions", "kind=?", arrayOf("charge"))
+    }
 }

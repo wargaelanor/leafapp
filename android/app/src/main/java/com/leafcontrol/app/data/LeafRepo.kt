@@ -135,6 +135,20 @@ object LeafRepo {
         charges.value = c
     }
 
+    /**
+     * Remove one trip (or charge) the user marked as a duplicate/junk by
+     * long-pressing it. The tombstone keeps a later sync from restoring it.
+     */
+    suspend fun deleteTrip(t: Trip) {
+        withContext(Dispatchers.IO) { HistoryDb.deleteTrip(t) }
+        loadHistory()
+    }
+
+    suspend fun deleteCharge(c: Charge) {
+        withContext(Dispatchers.IO) { HistoryDb.deleteCharge(c) }
+        loadHistory()
+    }
+
     suspend fun chartSamples(context: Context, from: Long, to: Long): List<ServerApi.SamplePoint> {
         if (to <= from) return emptyList()
         val device = "${Settings.serverUrl}|${Settings.serverDevice}"

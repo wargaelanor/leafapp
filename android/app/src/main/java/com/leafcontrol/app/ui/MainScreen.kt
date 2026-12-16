@@ -11,8 +11,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
@@ -253,6 +255,7 @@ private fun ClassicShell(vm: LeafViewModel) {
                             onClear = { vm.clearHistory(true) },
                             onExport = { exportCharges(vm, charges) },
                             onExcel = { scope.launch { exportExcelWorkbook(vm) } },
+                            onDeleteCharge = vm::deleteCharge,
                         )
                         else -> if (page == 4) {
                             HistoryScreen(
@@ -261,6 +264,7 @@ private fun ClassicShell(vm: LeafViewModel) {
                                 onClear = { vm.clearHistory(false) },
                                 onExport = { exportTrips(vm, trips) },
                                 onExcel = { scope.launch { exportExcelWorkbook(vm) } },
+                                onDeleteTrip = vm::deleteTrip,
                             )
                         } else {
                             MoreScreen(
@@ -575,6 +579,8 @@ private fun NewHistoryScreen(trips: List<Trip>, charges: List<Charge>, vm: LeafV
                 onClear = { vm.clearHistory(isCharges) },
                 onExport = { if (isCharges) exportCharges(vm, charges) else exportTrips(vm, trips) },
                 onExcel = { scope.launch { exportExcelWorkbook(vm) } },
+                onDeleteTrip = vm::deleteTrip,
+                onDeleteCharge = vm::deleteCharge,
             )
         }
     }
@@ -1446,6 +1452,8 @@ private fun HistoryScreen(
     onClear: () -> Unit,
     onExport: () -> Unit,
     onExcel: () -> Unit,
+    onDeleteTrip: (Trip) -> Unit = {},
+    onDeleteCharge: (Charge) -> Unit = {},
 ) {
     val list = if (isCharges) charges else trips
     val count = list.size
@@ -1501,9 +1509,9 @@ private fun HistoryScreen(
             }
         } else {
             if (isCharges) {
-                items(charges.sortedByDescending { it.startMs }) { c -> ChargeCard(c) }
+                items(charges.sortedByDescending { it.startMs }) { c -> ChargeCard(c, onDeleteCharge) }
             } else {
-                items(trips.sortedByDescending { it.startMs }) { t -> TripCard(t) }
+                items(trips.sortedByDescending { it.startMs }) { t -> TripCard(t, onDeleteTrip) }
             }
         }
         item { Spacer(Modifier.height(4.dp)) }
@@ -1752,26 +1760,57 @@ private fun HistoryChart(
 }
 
 @Composable
-private fun TripCard(t: Trip) {
+private fun DeleteSessionDialog(
+    title: String,
+    subtitle: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(subtitle) },
+        confirmButton = {
+            TextButton(onClick = { onDismiss(); onConfirm() }) {
+                Text("Удалить", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        },
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TripCard(t: Trip, onDelete: (Trip) -> Unit) {
     val per100 = LeafRepo.tripPer100(t)
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     var open by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     var points by remember { mutableStateOf<List<com.leafcontrol.app.net.ServerApi.SamplePoint>>(emptyList()) }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth().clickable {
-            open = !open
-            if (open && points.isEmpty() && !loading) {
-                loading = true
-                scope.launch {
-                    points = LeafRepo.chartSamples(ctx, t.startMs / 1000, t.endMs / 1000)
-                    loading = false
+        modifier = Modifier.fillMaxWidth().combinedClickable(
+            onClick = {
+                open = !open
+                if (open && points.isEmpty() && !loading) {
+                    loading = true
+                    scope.launch {
+                        points = LeafRepo.chartSamples(ctx, t.startMs / 1000, t.endMs / 1000)
+                        loading = false
+                    }
                 }
-            }
-        },
+            },
+            onLongClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                confirmDelete = true
+            },
+        ),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth()) {
@@ -1808,29 +1847,46 @@ private fun TripCard(t: Trip) {
                 }
             }
         }
+        if (confirmDelete) {
+            DeleteSessionDialog(
+                title = "Удалить поездку?",
+                subtitle = dateFmt.format(Date(t.startMs)) + " · " + fmt(t.distKm, 1) + " км",
+                onDismiss = { confirmDelete = false },
+                onConfirm = { confirmDelete = false; onDelete(t) },
+            )
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChargeCard(c: Charge) {
+private fun ChargeCard(c: Charge, onDelete: (Charge) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     var open by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     var points by remember { mutableStateOf<List<com.leafcontrol.app.net.ServerApi.SamplePoint>>(emptyList()) }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth().clickable {
-            open = !open
-            if (open && points.isEmpty() && !loading) {
-                loading = true
-                scope.launch {
-                    points = LeafRepo.chartSamples(ctx, c.startMs / 1000, c.endMs / 1000)
-                    loading = false
+        modifier = Modifier.fillMaxWidth().combinedClickable(
+            onClick = {
+                open = !open
+                if (open && points.isEmpty() && !loading) {
+                    loading = true
+                    scope.launch {
+                        points = LeafRepo.chartSamples(ctx, c.startMs / 1000, c.endMs / 1000)
+                        loading = false
+                    }
                 }
-            }
-        },
+            },
+            onLongClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                confirmDelete = true
+            },
+        ),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth()) {
@@ -1865,6 +1921,14 @@ private fun ChargeCard(c: Charge) {
                     HistoryChart(c.startMs / 1000, c.endMs / 1000, points, setOf("kw", "batt", "soc"), charge = true)
                 }
             }
+        }
+        if (confirmDelete) {
+            DeleteSessionDialog(
+                title = "Удалить зарядку?",
+                subtitle = dateFmt.format(Date(c.startMs)) + " · " + fmt(c.energyWh / 1000.0, 2) + " кВт·ч",
+                onDismiss = { confirmDelete = false },
+                onConfirm = { confirmDelete = false; onDelete(c) },
+            )
         }
     }
 }
