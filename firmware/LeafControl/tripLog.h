@@ -33,9 +33,10 @@ void tripLogNoteRecordSent(uint32_t endEpoch);
 
 void tripLogSendTrips();     // stream the newest records as a JSON array
 void tripLogSendCharges();
+void tripLogSendClimate();
 void tripLogClearTrips();
 void tripLogClearCharges();
-// "trips" (including climate), "charges" or "all" — local files, RTC state and
+// "trips", "climate", "charges" or "all" — local files, RTC state and
 // the upload queue are cleared together.
 void tripLogClearKind(const char* scope);
 

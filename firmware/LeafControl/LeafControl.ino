@@ -1520,6 +1520,12 @@ void handleChargesList() {
   tripLogSendCharges();
 }
 
+void handleClimateList() {
+  noteUserActivity();
+  server.sendHeader("Cache-Control", "no-store");
+  tripLogSendClimate();
+}
+
 void handleTripsClear() {
   if (!sameOriginPost()) {
     server.send(403, "application/json", "{\"error\":\"forbidden\"}");
@@ -1539,6 +1545,17 @@ void handleChargesClear() {
   noteUserActivity();
   tripLogClearCharges();
   serverApiNotifyHistoryClear("charges");
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleClimateClear() {
+  if (!sameOriginPost()) {
+    server.send(403, "application/json", "{\"error\":\"forbidden\"}");
+    return;
+  }
+  noteUserActivity();
+  tripLogClearKind("climate");
+  serverApiNotifyHistoryClear("climate");
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -3716,8 +3733,10 @@ for (size_t i = 0; i < WEBAPP_ASSET_COUNT; i++) {
       server.on("/api/modem_power", HTTP_POST, handleModemPower);
       server.on("/api/trips", HTTP_GET, handleTripsList);
       server.on("/api/charges", HTTP_GET, handleChargesList);
+      server.on("/api/climate", HTTP_GET, handleClimateList);
       server.on("/api/trips/clear", HTTP_POST, handleTripsClear);
       server.on("/api/charges/clear", HTTP_POST, handleChargesClear);
+      server.on("/api/climate/clear", HTTP_POST, handleClimateClear);
       server.on("/api/tariff", HTTP_POST, handleTariffSet);
       server.on("/reboot", HTTP_POST, handleReboot);
       server.on("/api/developer/canlog/start", HTTP_POST, handleCanLogStart);

@@ -839,26 +839,33 @@ static void sendJsonLines(const char* path) {
 
 void tripLogSendTrips() { sendJsonLines(TRIPS_PATH); }
 void tripLogSendCharges() { sendJsonLines(CHARGES_PATH); }
+void tripLogSendClimate() { sendJsonLines(CLIMATE_PATH); }
 
 void tripLogClearKind(const char* scope) {
   bool trips = !strcmp(scope, "trips") || !strcmp(scope, "all");
+  bool climate = !strcmp(scope, "climate") || !strcmp(scope, "all");
   bool charges = !strcmp(scope, "charges") || !strcmp(scope, "all");
   if (trips) {
     tripActive = false;
-    climActive = false;
-    saveTripToRtc(false);
-    saveSessionsToRtc();
     HISTFS.remove(TRIPS_PATH);
+    tripsCount = 0;
+    replayOffset[0] = 0;
+  }
+  if (climate) {
+    climActive = false;
     HISTFS.remove(CLIMATE_PATH);
-    tripsCount = climateCount = 0;
-    replayOffset[0] = replayOffset[2] = 0;
+    climateCount = 0;
+    replayOffset[2] = 0;
   }
   if (charges) {
     chgActive = false;
-    saveSessionsToRtc();
     HISTFS.remove(CHARGES_PATH);
     chargesCount = 0;
     replayOffset[1] = 0;
+  }
+  if (trips || climate || charges) {
+    saveTripToRtc(false);
+    saveSessionsToRtc();
   }
   replayKind = 0;
   serverApiClearRecords(scope);

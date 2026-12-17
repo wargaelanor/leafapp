@@ -1773,12 +1773,13 @@ void serverApiOnRecord(const char* kind, const char* line) {
 // Сервер ждёт {kind,started_at,ended_at,duration_s,distance_km,energy_kwh,soc_start,soc_end}
 void serverApiClearRecords(const char* scope) {
   bool trips = !strcmp(scope, "trips") || !strcmp(scope, "all");
+  bool climate = !strcmp(scope, "climate") || !strcmp(scope, "all");
   bool charges = !strcmp(scope, "charges") || !strcmp(scope, "all");
-  if (!trips && !charges) return;
+  if (!trips && !climate && !charges) return;
   uint8_t keep = 0;
   for (uint8_t i = 0; i < recCount; ++i) {
     uint8_t idx = (recHead + i) % REC_QUEUE;
-    bool drop = (strcmp(recKind[idx], "climate") == 0) ? trips
+    bool drop = (strcmp(recKind[idx], "climate") == 0) ? climate
               : (strcmp(recKind[idx], "charge") == 0) ? charges : trips;
     if (drop) continue;
     if (keep != i) {
