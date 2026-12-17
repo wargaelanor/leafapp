@@ -106,25 +106,29 @@ class LeafViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearHistory(charges: Boolean) {
+        clearHistoryScope(if (charges) "charges" else "trips")
+    }
+
+    fun clearHistoryScope(scope: String) {
         viewModelScope.launch {
             val app = getApplication<Application>()
             val server = Settings.mode == "server" ||
                 (Settings.mode == "auto" && state.value.transport == "server")
             if (state.value.transport == "local" && state.value.connected) {
-                com.leafcontrol.app.net.LocalApi.clearHistory(app, charges)
+                com.leafcontrol.app.net.LocalApi.clearHistoryScope(app, scope)
             }
-            // Even from local mode the server is cleared when credentials are
-            // configured: otherwise its cached history would resurrect later.
-            val ts = com.leafcontrol.app.net.ServerApi.clearHistory(app, charges)
+            val ts = com.leafcontrol.app.net.ServerApi.clearHistoryScope(app, scope)
             if (ts != null) {
-                if (charges) Settings.historyClearCharge = ts
-                else Settings.historyClearTrip = ts
+                when (scope) {
+                    "charges" -> Settings.historyClearCharge = ts
+                    "climate" -> Settings.historyClearClimate = ts
+                    else -> Settings.historyClearTrip = ts
+                }
             } else if (server) {
-                message.value = "Сервер не подтвердил очистку"
+                message.value = "История не очищена на сервере"
                 return@launch
             }
-            if (charges) com.leafcontrol.app.data.HistoryDb.clearCharges()
-            else com.leafcontrol.app.data.HistoryDb.clearTrips()
+            com.leafcontrol.app.data.HistoryDb.clearAll(scope)
             LeafRepo.loadHistory()
             message.value = "История очищена"
         }

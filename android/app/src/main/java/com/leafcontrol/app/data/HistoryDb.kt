@@ -168,8 +168,11 @@ object HistoryDb {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
+            val isClimate = t.reason == "climate"
+            val kind = if (isClimate) "climate" else "trip"
+            val kindFilter = if (isClimate) "reason='climate'" else "(reason IS NULL OR reason<>'climate')"
             // The user deleted this exact session: never let a sync re-add it.
-            if (isDeleted(db, "trip", t.startMs, t.endMs)) {
+            if (isDeleted(db, kind, t.startMs, t.endMs)) {
                 db.setTransactionSuccessful()
                 return
             }
@@ -178,7 +181,7 @@ object HistoryDb {
             // без удаления чужих копий одна поездка хранилась и считалась
             // два-три раза. Приоритет: server > board > phone.
             val rank = when (t.source) { "server" -> 2; "board" -> 1; else -> 0 }
-            if (rank == 1 && overlapping(db, "trips", "'server'", t.startMs, t.endMs)) {
+            if (rank == 1 && overlapping(db, "trips", "'server'", t.startMs, t.endMs, kindFilter)) {
                 db.setTransactionSuccessful()
                 return
             }
@@ -186,7 +189,7 @@ object HistoryDb {
                 val losers = if (rank == 2) "'phone','board'" else "'phone'"
                 db.delete(
                     "trips",
-                    "source IN ($losers) AND ABS(start_ms - ?) <= $DEDUPE_START_MS " +
+                    "source IN ($losers) AND $kindFilter AND ABS(start_ms - ?) <= $DEDUPE_START_MS " +
                         "AND ABS(end_ms - ?) <= $DEDUPE_END_MS",
                     arrayOf(t.startMs.toString(), t.endMs.toString()),
                 )
@@ -227,8 +230,41 @@ object HistoryDb {
         }
     }
 
-    /** Delete one trip and remember the deletion so a sync cannot restore it. */
-    fun deleteTrip(t: Trip): Int = deleteSession("trip", t.startMs, t.endMs)
+    /**
+     * Drop cached server rows that the server stopped returning (e.g. a trip
+     * the server later merged into the board record). Rows recorded by the
+     * phone or the board directly are never touched, and a kept row must
+     * overlap one of the fresh records within the normal dedupe window.
+     */
+    fun pruneStaleServer(
+        tripWindows: List<Pair<Long, Long>>,
+        chargeWindows: List<Pair<Long, Long>>,
+    ) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            fun prune(table: String, fresh: List<Pair<Long, Long>>) {
+                val keep = StringBuilder()
+                val args = ArrayList<String>()
+                for ((start, end) in fresh) {
+                    if (keep.isNotEmpty()) keep.append(" OR ")
+                    keep.append("(ABS(start_ms - ?) <= $DEDUPE_START_MS AND ABS(end_ms - ?) <= $DEDUPE_END_MS)")
+                    args += start.toString(); args += end.toString()
+                }
+                if (keep.isEmpty()) return
+                db.delete(table, "source='server' AND NOT ($keep)", args.toTypedArray())
+            }
+            prune("trips", tripWindows)
+            prune("charges", chargeWindows)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Delete one trip/climate record and remember the deletion so a sync cannot restore it. */
+    fun deleteTrip(t: Trip): Int =
+        deleteSession(if (t.reason == "climate") "climate" else "trip", t.startMs, t.endMs)
 
     /** Delete one charge and remember the deletion so a sync cannot restore it. */
     fun deleteCharge(c: Charge): Int = deleteSession("charge", c.startMs, c.endMs)
@@ -279,8 +315,10 @@ object HistoryDb {
         sources: String,
         startMs: Long,
         endMs: Long,
+        kindFilter: String? = null,
     ): Boolean = db.rawQuery(
         "SELECT 1 FROM $table WHERE source IN ($sources) " +
+            (if (kindFilter == null) "" else "AND $kindFilter ") +
             "AND ABS(start_ms - ?) <= $DEDUPE_START_MS AND ABS(end_ms - ?) <= $DEDUPE_END_MS LIMIT 1",
         arrayOf(startMs.toString(), endMs.toString()),
     ).use { it.moveToFirst() }
@@ -353,8 +391,29 @@ object HistoryDb {
 
     fun clearTrips() {
         val db = helper.writableDatabase
-        db.delete("trips", null, null)
+        db.delete("trips", "reason IS NULL OR reason <> ?", arrayOf("climate"))
         db.delete("deleted_sessions", "kind=?", arrayOf("trip"))
+    }
+
+    fun clearClimate() {
+        val db = helper.writableDatabase
+        db.delete("trips", "reason=?", arrayOf("climate"))
+        db.delete("deleted_sessions", "kind=?", arrayOf("climate"))
+    }
+
+    fun clearAll(kind: String) {
+        when (kind) {
+            "charge", "charges" -> clearCharges()
+            "climate" -> clearClimate()
+            "trip", "trips" -> clearTrips()
+            "all" -> {
+                val db = helper.writableDatabase
+                db.delete("trips", null, null)
+                db.delete("charges", null, null)
+                db.delete("deleted_sessions", null, null)
+            }
+            else -> clearTrips()
+        }
     }
 
     fun clearCharges() {

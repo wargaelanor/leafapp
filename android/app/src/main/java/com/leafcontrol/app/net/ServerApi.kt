@@ -317,9 +317,8 @@ object ServerApi {
         }
     }
 
-    suspend fun trips(context: Context): List<Trip> = withContext(Dispatchers.IO) {
-        val body = get(context, "/api/trips") ?: return@withContext emptyList()
-        try {
+    private fun parseTrips(body: String, source: String): List<Trip> {
+        return try {
             val arr = JSONArray(body)
             val out = ArrayList<Trip>(arr.length())
             for (i in 0 until arr.length()) {
@@ -333,7 +332,7 @@ object ServerApi {
                     whNight = o.optDouble("wn", 0.0),
                     startSoc = o.optInt("s0", -1).takeIf { it >= 0 },
                     endSoc = o.optInt("s1", -1).takeIf { it >= 0 },
-                    source = "server",
+                    source = source,
                     reason = if (o.optString("kind") == "climate") "climate" else o.optString("r", ""),
                 )
             }
@@ -341,6 +340,16 @@ object ServerApi {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    suspend fun trips(context: Context): List<Trip> = withContext(Dispatchers.IO) {
+        val body = get(context, "/api/trips") ?: return@withContext emptyList()
+        parseTrips(body, "server")
+    }
+
+    suspend fun climate(context: Context): List<Trip> = withContext(Dispatchers.IO) {
+        val body = get(context, "/api/climate") ?: return@withContext emptyList()
+        parseTrips(body, "server")
     }
 
     suspend fun charges(context: Context): List<Charge> = withContext(Dispatchers.IO) {
@@ -404,11 +413,13 @@ object ServerApi {
     }
 
     /** Clear server history and queue the matching clear command for the board. */
-    suspend fun clearHistory(context: Context, charges: Boolean): Long? = withContext(Dispatchers.IO) {
+    suspend fun clearHistory(context: Context, charges: Boolean): Long? =
+        clearHistoryScope(context, if (charges) "charges" else "trips")
+
+    suspend fun clearHistoryScope(context: Context, scope: String): Long? = withContext(Dispatchers.IO) {
         if (!configured()) return@withContext null
         if (Settings.serverCookie.isEmpty() && !login(context)) return@withContext null
-        val body = JSONObject()
-            .put("scope", if (charges) "charges" else "trips")
+        val body = JSONObject().put("scope", scope)
         if (Settings.serverDevice > 0) body.put("device", Settings.serverDevice)
         val resp = post(context, "/api/history/clear", body.toString()) ?: return@withContext null
         val ts = runCatching { JSONObject(resp).optLong("cleared_at", 0L) }.getOrDefault(0L)

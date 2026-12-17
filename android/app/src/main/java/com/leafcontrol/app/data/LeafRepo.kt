@@ -83,13 +83,19 @@ object LeafRepo {
     suspend fun applyRemoteClears(context: Context) {
         val clears = ServerApi.historyClears(context)
         if (clears.isEmpty()) return
-        val tripClear = maxOf(clears["trip"] ?: 0L, clears["climate"] ?: 0L)
+        val tripClear = clears["trip"] ?: 0L
+        val climateClear = clears["climate"] ?: 0L
         val chargeClear = clears["charge"] ?: 0L
         var changed = false
         withContext(Dispatchers.IO) {
             if (tripClear > Settings.historyClearTrip) {
                 HistoryDb.clearTrips()
                 Settings.historyClearTrip = tripClear
+                changed = true
+            }
+            if (climateClear > Settings.historyClearClimate) {
+                HistoryDb.clearClimate()
+                Settings.historyClearClimate = climateClear
                 changed = true
             }
             if (chargeClear > Settings.historyClearCharge) {
@@ -103,7 +109,8 @@ object LeafRepo {
 
     private fun tripAfterClear(t: Trip): Boolean {
         val started = t.startMs / 1000L
-        return started > Settings.historyClearTrip
+        val clear = if (t.reason == "climate") Settings.historyClearClimate else Settings.historyClearTrip
+        return started > clear
     }
 
     private fun chargeAfterClear(c: Charge): Boolean =
@@ -116,13 +123,26 @@ object LeafRepo {
         val local = if (server) ServerApi.status(context) else LocalApi.status(context)
         if (local != null) setLocal(local)
         val t = (if (server) ServerApi.trips(context) else LocalApi.trips(context))
+            .filter { it.reason != "climate" }
+            .filter { tripAfterClear(it) }
+        val cl = (if (server) ServerApi.climate(context) else LocalApi.climate(context))
             .filter { tripAfterClear(it) }
         val c = (if (server) ServerApi.charges(context) else LocalApi.charges(context))
             .filter { chargeAfterClear(it) }
-        if (t.isNotEmpty() || c.isNotEmpty()) {
+        if (t.isNotEmpty() || c.isNotEmpty() || cl.isNotEmpty()) {
             withContext(Dispatchers.IO) {
                 t.forEach { HistoryDb.upsertTrip(it) }
+                cl.forEach { HistoryDb.upsertTrip(it.copy(reason = "climate")) }
                 c.forEach { HistoryDb.upsertCharge(it) }
+            }
+            if (server) {
+                // The server hides rows it merged (duplicates). Cached copies
+                // must go with them, otherwise one drive shows up twice.
+                val windows = (t + cl).map { it.startMs to it.endMs }
+                val chargeWindows = c.map { it.startMs to it.endMs }
+                withContext(Dispatchers.IO) {
+                    HistoryDb.pruneStaleServer(windows, chargeWindows)
+                }
             }
         }
         loadHistory()
@@ -133,6 +153,18 @@ object LeafRepo {
         val c = withContext(Dispatchers.IO) { HistoryDb.charges() }
         trips.value = t
         charges.value = c
+    }
+
+    suspend fun clearHistory(context: Context, charges: Boolean) {
+        clearHistoryScope(context, if (charges) "charges" else "trips")
+    }
+
+    suspend fun clearHistoryScope(context: Context, scope: String) {
+        val kind = when (scope) { "charges" -> "charge"; "climate" -> "climate"; else -> "trip" }
+        withContext(Dispatchers.IO) { HistoryDb.clearAll(kind) }
+        try { com.leafcontrol.app.net.LocalApi.clearHistoryScope(context, scope) } catch (_: Exception) {}
+        try { com.leafcontrol.app.net.ServerApi.clearHistoryScope(context, scope) } catch (_: Exception) {}
+        loadHistory()
     }
 
     /**

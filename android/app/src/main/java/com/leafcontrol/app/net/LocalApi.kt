@@ -215,7 +215,37 @@ object LocalApi {
                         startSoc = o.optInt("s0", -1).takeIf { it >= 0 },
                         endSoc = o.optInt("s1", -1).takeIf { it >= 0 },
                         source = "board",
-                        reason = o.optString("r", ""),
+                        reason = if (o.optString("kind") == "climate") "climate" else o.optString("r", ""),
+                    )
+                }
+                out
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun climate(context: Context): List<Trip> = withContext(Dispatchers.IO) {
+        ensureLocalHost(context)
+        try {
+            val req = Request.Builder().url(url("/api/climate")).get().build()
+            client(context, Settings.localHost).newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return@withContext emptyList()
+                val arr = JSONArray(r.body?.string() ?: "[]")
+                val out = ArrayList<Trip>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    out += Trip(
+                        startMs = o.optLong("s", 0) * 1000L,
+                        endMs = o.optLong("e", 0) * 1000L,
+                        distKm = o.optDouble("k", 0.0),
+                        energyWh = o.optDouble("w", 0.0),
+                        whDay = o.optDouble("wd", 0.0),
+                        whNight = o.optDouble("wn", 0.0),
+                        startSoc = o.optInt("s0", -1).takeIf { it >= 0 },
+                        endSoc = o.optInt("s1", -1).takeIf { it >= 0 },
+                        source = "board",
+                        reason = "climate",
                     )
                 }
                 out
@@ -376,9 +406,17 @@ object LocalApi {
     }
 
     suspend fun clearHistory(context: Context, charges: Boolean): Boolean = withContext(Dispatchers.IO) {
+        clearHistoryScope(context, if (charges) "charges" else "trips")
+    }
+
+    suspend fun clearHistoryScope(context: Context, scope: String): Boolean = withContext(Dispatchers.IO) {
         ensureLocalHost(context)
         try {
-            val path = if (charges) "/api/charges/clear" else "/api/trips/clear"
+            val path = when (scope) {
+                "charges" -> "/api/charges/clear"
+                "climate" -> "/api/climate/clear"
+                else -> "/api/trips/clear"
+            }
             val req = Request.Builder()
                 .url(url(path))
                 .header("X-Requested-With", "leaf")

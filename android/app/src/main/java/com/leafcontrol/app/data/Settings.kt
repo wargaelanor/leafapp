@@ -59,6 +59,10 @@ object Settings {
         get() = p.getLong("history_clear_trip", 0L)
         set(v) = p.edit().putLong("history_clear_trip", v).apply()
 
+    var historyClearClimate: Long
+        get() = p.getLong("history_clear_climate", 0L)
+        set(v) = p.edit().putLong("history_clear_climate", v).apply()
+
     var historyClearCharge: Long
         get() = p.getLong("history_clear_charge", 0L)
         set(v) = p.edit().putLong("history_clear_charge", v).apply()

@@ -251,7 +251,7 @@ private fun ClassicShell(vm: LeafViewModel) {
                         2 -> StateScreen(state)
                         3 -> HistoryScreen(
                             charges = charges,
-                            isCharges = true,
+                            mode = 0,
                             onClear = { vm.clearHistory(true) },
                             onExport = { exportCharges(vm, charges) },
                             onExcel = { scope.launch { exportExcelWorkbook(vm) } },
@@ -259,8 +259,8 @@ private fun ClassicShell(vm: LeafViewModel) {
                         )
                         else -> if (page == 4) {
                             HistoryScreen(
-                                trips = trips,
-                                isCharges = false,
+                                trips = trips.filter { it.reason != "climate" },
+                                mode = 1,
                                 onClear = { vm.clearHistory(false) },
                                 onExport = { exportTrips(vm, trips) },
                                 onExcel = { scope.launch { exportExcelWorkbook(vm) } },
@@ -554,8 +554,10 @@ private fun NewBottomBar(selected: Int, onSelect: (Int) -> Unit) {
 /** История в новом дизайне: тот же список, но с переключателем зарядок/поездок. */
 @Composable
 private fun NewHistoryScreen(trips: List<Trip>, charges: List<Charge>, vm: LeafViewModel) {
-    var isCharges by remember { mutableStateOf(true) }
+    var tab by remember { mutableIntStateOf(0) } // 0=charges, 1=trips, 2=climate
     val scope = rememberCoroutineScope()
+    val tripItems = remember(trips) { trips.filter { it.reason != "climate" } }
+    val climateItems = remember(trips) { trips.filter { it.reason == "climate" } }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier
@@ -563,21 +565,31 @@ private fun NewHistoryScreen(trips: List<Trip>, charges: List<Charge>, vm: LeafV
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            listOf(true to "Зарядки", false to "Поездки").forEach { (value, label) ->
+            listOf(
+                0 to "Зарядки",
+                1 to "Поездки",
+                2 to "Климат",
+            ).forEach { (value, label) ->
                 FilterChip(
-                    selected = isCharges == value,
-                    onClick = { isCharges = value },
+                    selected = tab == value,
+                    onClick = { tab = value },
                     label = { Text(label, fontSize = 12.sp) },
                 )
             }
         }
         Box(Modifier.weight(1f)) {
             HistoryScreen(
-                trips = trips,
+                trips = if (tab == 2) climateItems else tripItems,
                 charges = charges,
-                isCharges = isCharges,
-                onClear = { vm.clearHistory(isCharges) },
-                onExport = { if (isCharges) exportCharges(vm, charges) else exportTrips(vm, trips) },
+                mode = tab,
+                onClear = { vm.clearHistoryScope(when (tab) { 0 -> "charges"; 2 -> "climate"; else -> "trips" }) },
+                onExport = {
+                    when (tab) {
+                        0 -> exportCharges(vm, charges)
+                        2 -> exportTrips(vm, climateItems)
+                        else -> exportTrips(vm, tripItems)
+                    }
+                },
                 onExcel = { scope.launch { exportExcelWorkbook(vm) } },
                 onDeleteTrip = vm::deleteTrip,
                 onDeleteCharge = vm::deleteCharge,
@@ -1448,18 +1460,20 @@ private fun MetricCard(label: String, value: String, modifier: Modifier = Modifi
 private fun HistoryScreen(
     trips: List<Trip> = emptyList(),
     charges: List<Charge> = emptyList(),
-    isCharges: Boolean,
+    mode: Int, // 0=charges,1=trips,2=climate
     onClear: () -> Unit,
     onExport: () -> Unit,
     onExcel: () -> Unit,
     onDeleteTrip: (Trip) -> Unit = {},
     onDeleteCharge: (Charge) -> Unit = {},
 ) {
-    val list = if (isCharges) charges else trips
+    val isCharges = mode == 0
+    val isClimate = mode == 2
+    val list: List<Any> = if (isCharges) charges else trips
     val count = list.size
     val km = trips.sumOf { it.distKm }
     val kwh = if (isCharges) charges.sumOf { it.energyWh } / 1000.0 else trips.sumOf { it.energyWh } / 1000.0
-    val hours = charges.sumOf { (it.endMs - it.startMs) / 3_600_000.0 }
+    val hours = if (isCharges) charges.sumOf { (it.endMs - it.startMs) / 3_600_000.0 } else trips.sumOf { (it.endMs - it.startMs) / 3_600_000.0 }
     val rub = if (isCharges) charges.sumOf { LeafRepo.cost(it) } else trips.sumOf { LeafRepo.cost(it) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1468,13 +1482,24 @@ private fun HistoryScreen(
     ) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SummaryCell(if (isCharges) "$count" else "$count", if (isCharges) "сеансов" else "поездок", Modifier.weight(1f))
-                if (isCharges) {
-                    SummaryCell(fmt(kwh, 2), "кВт·ч", Modifier.weight(1f))
-                    SummaryCell(fmt(hours, 1), "часов", Modifier.weight(1f))
-                } else {
-                    SummaryCell(fmt(km, 1), "км", Modifier.weight(1f))
-                    SummaryCell(fmt(kwh, 2), "кВт·ч", Modifier.weight(1f))
+                SummaryCell(
+                    "$count",
+                    when {
+                        isCharges -> "сеансов"
+                        isClimate -> "сеансов"
+                        else -> "поездок"
+                    },
+                    Modifier.weight(1f),
+                )
+                when {
+                    isCharges || isClimate -> {
+                        SummaryCell(fmt(kwh, 2), "кВт·ч", Modifier.weight(1f))
+                        SummaryCell(fmt(hours, 1), "часов", Modifier.weight(1f))
+                    }
+                    else -> {
+                        SummaryCell(fmt(km, 1), "км", Modifier.weight(1f))
+                        SummaryCell(fmt(kwh, 2), "кВт·ч", Modifier.weight(1f))
+                    }
                 }
                 SummaryCell(if (rub > 0.5) "${rub.toInt()} ₽" else "—", "стоимость", Modifier.weight(1f))
             }
@@ -1502,7 +1527,11 @@ private fun HistoryScreen(
             item {
                 Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        if (isCharges) "Зарядок пока нет" else "Поездок пока нет",
+                        when {
+                            isCharges -> "Зарядок пока нет"
+                            isClimate -> "Записей климата пока нет"
+                            else -> "Поездок пока нет"
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
