@@ -31,7 +31,7 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.190"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: call poll no longer blocks the loop (web server responsive)"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.255"
+#define LEAF_FIRMWARE_VERSION "FR-2can.256"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: call poll no longer blocks the loop (web server responsive)"
 #endif
 
