@@ -1135,6 +1135,27 @@ def log_event(c: sqlite3.Connection, device_id, kind: str, payload: dict) -> Non
     )
 
 
+def normalize_link(link, rssi, endpoint):
+    """Truth out the board's link field.
+
+    FR-2can.255 hardcodes "wifi" in the sync/heartbeat payloads even when the
+    request physically travelled over the LTE modem: a real association
+    reports a negative RSSI, so wifi with rssi >= 0 means modem. The ping
+    body is honest about Wi-Fi status, and a delivered ping with wifi down
+    can only have travelled over the modem.
+    """
+    if link == "none" and endpoint == "ping":
+        return "modem"
+    if link == "wifi":
+        try:
+            real = int(rssi) < 0
+        except (TypeError, ValueError):
+            real = False
+        if not real:
+            return "modem"
+    return link
+
+
 def note_device_contact(c: sqlite3.Connection, dev: sqlite3.Row, endpoint: str,
                         data: dict | None = None) -> None:
     """Log an online transition or link change before last_seen is refreshed.
@@ -1997,6 +2018,7 @@ class Api(BaseHTTPRequestHandler):
         if not dev:
             return self.err(401, "bad device token")
         data = self.body()
+        data["link"] = normalize_link(data.get("link"), data.get("rssi"), "heartbeat")
         with db_lock, db() as c:
             note_device_contact(c, dev, "heartbeat", data)
             c.execute(
@@ -2012,6 +2034,7 @@ class Api(BaseHTTPRequestHandler):
             return self.err(401, "bad device token")
         d = self.body()
         fw = (d.get("fw") or "").strip()[:64]
+        d["link"] = normalize_link(d.get("link"), d.get("rssi"), "ping")
         with db_lock, db() as c:
             note_device_contact(c, dev, "ping", {"link": d.get("link"),
                                                   "rssi": d.get("rssi"), "fw": fw or None})
@@ -2144,6 +2167,7 @@ class Api(BaseHTTPRequestHandler):
             return self.err(400, "bad acknowledgements")
         link = data.pop("link", None)
         rssi = data.pop("rssi", None)
+        link = normalize_link(link, rssi, "sync")
         bus_age = data.pop("bus_age_s", None)
         fw = data.pop("fw", None)
 

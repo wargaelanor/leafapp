@@ -721,9 +721,24 @@ static bool modemHttp(int method, const String& path, const char* body,
   return ok;
 }
 
+// Which radio carried the last server request. The old code hardcoded
+// "wifi" in the sync/heartbeat payload, so a board talking through the LTE
+// modem (Wi-Fi down) made the server log a wifi<->none flap on every request.
+static bool lastPostViaModem = false;
+
+// The radio to report in a payload built just before postJson() runs. A real
+// association always shows a negative RSSI; anything else means the modem is
+// carrying the traffic (or nothing is, and the request will not be sent).
+static const char* currentLinkStr() {
+  if (WiFi.status() == WL_CONNECTED && WiFi.RSSI() < 0) return "wifi";
+  if (lastPostViaModem || modemHttpReady()) return "modem";
+  return "none";
+}
+
 static bool postJson(const String& path, const char* body, String& resp, bool quick = false) {
   int code;
   if (WiFi.status() != WL_CONNECTED) {
+    lastPostViaModem = true;
     if (!modemHttpReady()) return false;
     if (modemHttp(1, path, body, resp, code)) return true;
     if (code > 0) {
@@ -738,10 +753,10 @@ static bool postJson(const String& path, const char* body, String& resp, bool qu
     return false;
   }
   code = request("POST", path, body, resp, 2500, quick);
-  if (code >= 200 && code < 300) return true;
+  if (code >= 200 && code < 300) { lastPostViaModem = false; return true; }
   // WiFi associated but server unresponsive: try modem as fallback.
   if (code < 0 && modemHttpReady()) {
-    if (modemHttp(1, path, body, resp, code)) return true;
+    if (modemHttp(1, path, body, resp, code)) { lastPostViaModem = true; return true; }
   }
   // Токен отвергнут сервером — забываем его и регистрируемся заново.
   if (code == 401 || code == 403) {
@@ -862,8 +877,8 @@ static void registerDevice() {
 static void sendHeartbeat() {
   char body[160];
   snprintf(body, sizeof(body),
-           "{\"link\":\"wifi\",\"rssi\":%d,\"bus_age_s\":%lu}",
-           WiFi.RSSI(), (unsigned long)busAgeSeconds());
+           "{\"link\":\"%s\",\"rssi\":%d,\"bus_age_s\":%lu}",
+           currentLinkStr(), WiFi.RSSI(), (unsigned long)busAgeSeconds());
   String resp;
   postJson("/api/device/heartbeat", body, resp);
 }
@@ -1349,7 +1364,7 @@ static bool sendPing() {
   snprintf(body, sizeof(body),
            "{\"fw\":\"%s\",\"link\":\"%s\",\"rssi\":%d,\"uptime\":%lu}",
            leafFwVersion,
-           WiFi.status() == WL_CONNECTED ? "wifi" : "none",
+           currentLinkStr(),
            WiFi.RSSI(),
            (unsigned long)(millis() / 1000UL));
   String resp;
@@ -1577,7 +1592,9 @@ static bool syncRequest() {
 
   payload += ",\"plug\":";
   payload += (tripLogIsCharging() || isChargingNow) ? "1" : "0";
-  payload += ",\"link\":\"wifi\",\"rssi\":";
+  payload += ",\"link\":\"";
+  payload += currentLinkStr();
+  payload += "\",\"rssi\":";
   payload += String(WiFi.RSSI());
   payload += ",\"fw\":\"";
   payload += leafFwVersion;

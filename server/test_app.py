@@ -722,6 +722,19 @@ class ApiContractTests(unittest.TestCase):
                 (enrolled["device_id"],)).fetchall()
         self.assertEqual(len(rows), 2)
 
+    def test_board_link_report_is_normalized(self):
+        # FR-2can.255 hardcodes wifi with rssi 0 while it is actually on the
+        # LTE modem; the server must not flip the link state on such reports.
+        self.assertEqual(app.normalize_link("wifi", 0, "sync"), "modem")
+        self.assertEqual(app.normalize_link("wifi", -46, "sync"), "wifi")
+        self.assertEqual(app.normalize_link("wifi", None, "heartbeat"), "modem")
+        self.assertEqual(app.normalize_link("modem", 0, "sync"), "modem")
+        self.assertEqual(app.normalize_link(None, -50, "sync"), None)
+        # An old ping says wifi/none by association state: a ping delivered
+        # with Wi-Fi down travelled over the modem.
+        self.assertEqual(app.normalize_link("none", 0, "ping"), "modem")
+        self.assertEqual(app.normalize_link("wifi", -55, "ping"), "wifi")
+
     def test_climate_history_is_separate_from_trips(self):
         t = app.now()
         with app.db_lock, app.db() as c:

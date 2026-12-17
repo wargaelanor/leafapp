@@ -31,8 +31,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.190"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: call poll no longer blocks the loop (web server responsive)"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.256"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: separate climate history, independent clear, remote reboot"
+#define LEAF_FIRMWARE_VERSION "FR-2can.257"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: honest link report, climate history split"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
