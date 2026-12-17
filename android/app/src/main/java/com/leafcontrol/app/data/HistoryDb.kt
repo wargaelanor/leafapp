@@ -35,6 +35,7 @@ private const val DB_VERSION = 5
 // A phone-recorded session and the board's own record of the same session
 // start within a minute of each other; these windows are deliberately loose.
 private const val DEDUPE_START_MS = 10 * 60_000L
+private const val PRUNE_MATCH_MS = 2 * 60_000L
 private const val DEDUPE_END_MS = 15 * 60_000L
 
 object HistoryDb {
@@ -248,7 +249,10 @@ object HistoryDb {
                 val args = ArrayList<String>()
                 for ((start, end) in fresh) {
                     if (keep.isNotEmpty()) keep.append(" OR ")
-                    keep.append("(ABS(start_ms - ?) <= $DEDUPE_START_MS AND ABS(end_ms - ?) <= $DEDUPE_END_MS)")
+                    // Exact identity: the server row we cached is what the
+                    // server returned. Anything else (a hidden merged
+                    // fragment, an admin-corrected copy) must go.
+                    keep.append("(ABS(start_ms - ?) <= $PRUNE_MATCH_MS AND ABS(end_ms - ?) <= $DEDUPE_END_MS)")
                     args += start.toString(); args += end.toString()
                 }
                 if (keep.isEmpty()) return
