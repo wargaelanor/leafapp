@@ -1476,7 +1476,17 @@ async function localCmd(path){
     if(!r.ok){ toast('Команда отклонена'); return false; }
     return true;
   }
-  catch(e){ toast('Ошибка отправки'); return false; }
+  catch(e){
+    // The board is often mid-CAN-sequence or roaming between Wi-Fi and LTE:
+    // the POST times out but the command was still executed. Ask for the
+    // real state instead of claiming a send failure.
+    try{
+      await new Promise(res=>setTimeout(res, 3000));
+      await pollLocal();
+      toast(S.hvac || S.seq ? 'Плата ответила с задержкой — команда принята' : 'Плата не ответила, статус обновлён');
+      return !!(S.hvac || S.seq);
+    }catch(e2){ toast('Ошибка отправки'); return false; }
+  }
 }
 
 // ---------- mqtt mode ----------
@@ -1726,7 +1736,10 @@ function cmd(type, quiet){
   if(DEMO) return demoCommand(type, quiet);
   if(!navigator.onLine && mode==='mqtt') toast('Нет сети');
   if(mode==='local'){
-    if(S.seq){ if(!quiet) toast('Дождитесь завершения текущей команды'); return Promise.resolve(false); }
+    // A board that accepted a command but died mid-sequence used to freeze the
+    // buttons forever. After 60 s trust the fresh /api/status instead.
+    if(S.seq && Date.now()-(lastUpdate||0) < 60000){ if(!quiet) toast('Дождитесь завершения текущей команды'); return Promise.resolve(false); }
+    S.seq=false;
     const sp=parseFloat($('sp-slider').value);
     const mins=parseInt($('hvac-minutes').value,10);
     if(type==='hvac' && !S.hvac) hvacTotal = mins;   // scale for the countdown bar

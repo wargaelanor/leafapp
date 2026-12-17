@@ -678,6 +678,50 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len([x for x in sessions["sessions"] if x["kind"] == "trip"]), 1)
 
+    def test_failed_climate_command_is_requeued_once(self):
+        status, enrolled, _ = self.request("POST", "/api/device/enroll", {
+            "serial": "retry-serial", "login": "retry-board", "fw": "255"})
+        self.assertEqual(status, 200)
+        headers = {"Authorization": "Bearer " + enrolled["device_token"]}
+        t = app.now()
+        with app.db_lock, app.db() as c:
+            cid = c.execute(
+                "INSERT INTO commands(device_id,name,args,status,created_at)"
+                " VALUES(?,?,?,?,?)",
+                (enrolled["device_id"], "clim_on",
+                 json.dumps({"minutes": 15}), "delivered", t),
+            ).lastrowid
+        # Board reports the CAN sequence failed (sleeping bus rejects the
+        # first wake frame): the server re-queues clim_on exactly once.
+        status, result, _ = self.request("POST", "/api/device/sync",
+                                         {"ts": t + 10, "nack": [cid]}, headers)
+        self.assertEqual(status, 200)
+        with app.db_lock, app.db() as c:
+            self.assertEqual(c.execute("SELECT status FROM commands WHERE id=?",
+                                       (cid,)).fetchone()[0], "failed")
+            rows = c.execute(
+                "SELECT id,args,status FROM commands WHERE device_id=? AND name='clim_on'",
+                (enrolled["device_id"],)).fetchall()
+        retries = [r for r in rows if r["id"] != cid]
+        self.assertEqual(len(retries), 1)
+        self.assertIn('"_retry": 1', retries[0]["args"])
+        self.assertIn(retries[0]["status"], ("queued", "delivered"))
+        # A second failure of the retry must not loop forever.
+        if retries[0]["status"] == "delivered":
+            self.request("POST", "/api/device/sync",
+                         {"ts": t + 20, "nack": [retries[0]["id"]]}, headers)
+        else:
+            with app.db_lock, app.db() as c:
+                c.execute("UPDATE commands SET status='delivered' WHERE id=?",
+                          (retries[0]["id"],))
+            self.request("POST", "/api/device/sync",
+                         {"ts": t + 20, "nack": [retries[0]["id"]]}, headers)
+        with app.db_lock, app.db() as c:
+            rows = c.execute(
+                "SELECT id FROM commands WHERE device_id=? AND name='clim_on'",
+                (enrolled["device_id"],)).fetchall()
+        self.assertEqual(len(rows), 2)
+
     def test_climate_history_is_separate_from_trips(self):
         t = app.now()
         with app.db_lock, app.db() as c:

@@ -2169,8 +2169,28 @@ class Api(BaseHTTPRequestHandler):
                     pass
             for aid in nacks[:8]:
                 try:
+                    cmd_row = c.execute(
+                        "SELECT name,args FROM commands WHERE id=? AND device_id=? AND status IN ('queued','delivered')",
+                        (int(aid), dev["id"])).fetchone()
                     c.execute("UPDATE commands SET status='failed', acked_at=? WHERE id=? AND device_id=? AND status IN ('queued','delivered')",
                               (now(), int(aid), dev["id"]))
+                    # A sleeping CAN bus often rejects the first climate
+                    # request (the wake frame gets no ACK) but accepts the
+                    # retry a few seconds later while the bus is still awake.
+                    # Re-queue clim_on exactly once; the board reports the
+                    # duplicate-safe sequence, so one retry cannot double-run.
+                    if cmd_row and cmd_row["name"] == "clim_on":
+                        try:
+                            cargs = json.loads(cmd_row["args"] or "{}")
+                        except (TypeError, ValueError):
+                            cargs = {}
+                        if not cargs.get("_retry"):
+                            cargs["_retry"] = 1
+                            c.execute(
+                                "INSERT INTO commands(device_id,name,args,status,created_at)"
+                                " VALUES(?,?,?, 'queued', ?)",
+                                (dev["id"], "clim_on",
+                                 json.dumps(cargs, ensure_ascii=False), now()))
                 except (TypeError, ValueError):
                     pass
             # Команды старше 10 минут без подтверждения считаем потерянными
