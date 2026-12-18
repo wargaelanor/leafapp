@@ -28,8 +28,8 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.190"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: call poll no longer blocks the loop (web server responsive)"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.191"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: climate countdown in telemetry, honest link, climate history"
 #else
 #define LEAF_FIRMWARE_VERSION "FR-2can.258"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: climate countdown in telemetry, bounded retry session"

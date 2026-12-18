@@ -1,6 +1,6 @@
 {
   "name": "Leaf Control (TTGO T-Call)",
-  "version": "177",
+  "version": "191",
   "new_install_prompt_erase": false,
   "builds": [
     {
@@ -9,7 +9,7 @@
         { "path": "/flash/parts/tcall-bootloader.bin", "offset": 4096 },
         { "path": "/flash/parts/tcall-partitions.bin", "offset": 32768 },
         { "path": "/flash/parts/boot_app0.bin", "offset": 57344 },
-        { "path": "/fw/FR-TCall.177.bin", "offset": 65536 }
+        { "path": "/fw/FR-TCall.191.bin", "offset": 65536 }
       ]
     }
   ]
