@@ -735,6 +735,61 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(app.normalize_link("none", 0, "ping"), "modem")
         self.assertEqual(app.normalize_link("wifi", -55, "ping"), "wifi")
 
+    def test_climate_countdown_survives_command_failure(self):
+        status, enrolled, _ = self.request("POST", "/api/device/enroll", {
+            "serial": "clim-clock", "login": "clim-clock", "fw": "255"})
+        self.assertEqual(status, 200)
+        headers = {"Authorization": "Bearer " + enrolled["device_token"]}
+        t = app.now()
+        # A failed server command still reached the board; the internal
+        # hvac_retry turned climate on without a countdown the board reports.
+        with app.db_lock, app.db() as c:
+            uid = c.execute(
+                "INSERT INTO users(username,pass_hash,role,created_at) VALUES(?,?,?,?)",
+                ("clim-clock-owner", app.hash_password("test-password"), "owner", t),
+            ).lastrowid
+            c.execute(
+                "INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                ("clim-clock-cookie", uid, t, t + 600),
+            )
+            c.execute("UPDATE devices SET owner_id=? WHERE id=?", (uid, enrolled["device_id"]))
+            c.execute(
+                "INSERT INTO commands(device_id,name,args,status,created_at,delivered_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (enrolled["device_id"], "clim_on", json.dumps({"minutes": 15}),
+                 "failed", t - 95, t - 90),
+            )
+            c.execute(
+                "UPDATE devices SET state_json=?, state_ts=?, last_seen=?, fw=? WHERE id=?",
+                (json.dumps({"ts": t, "hvac": True, "soc": 80}), t, t, "FR-2can.255",
+                 enrolled["device_id"]),
+            )
+        auth = {"Cookie": "leaf_session=clim-clock-cookie"}
+        status, st, _ = self.request("GET", "/api/status", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertTrue(st["hvac"])
+        # 15 minutes armed ~1 minute ago => 14 minutes still showing.
+        self.assertEqual(st["hvac_timer"], 14)
+        # A clim_off later than the start removes the countdown.
+        with app.db_lock, app.db() as c:
+            c.execute(
+                "INSERT INTO commands(device_id,name,args,status,created_at,delivered_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (enrolled["device_id"], "clim_off", "{}", "done", t + 30, t + 31),
+            )
+            c.execute("UPDATE devices SET last_seen=? WHERE id=?", (t + 30, enrolled["device_id"]))
+        status, st, _ = self.request("GET", "/api/status", headers=auth)
+        self.assertEqual(st["hvac_timer"], 0)
+        # A new board reports its own countdown; the server must trust it.
+        with app.db_lock, app.db() as c:
+            c.execute(
+                "UPDATE devices SET state_json=?, state_ts=?, last_seen=? WHERE id=?",
+                (json.dumps({"ts": t, "hvac": True, "hvac_timer": 7, "soc": 80}), t + 60, t + 60,
+                 enrolled["device_id"]),
+            )
+        status, st, _ = self.request("GET", "/api/status", headers=auth)
+        self.assertEqual(st["hvac_timer"], 7)
+
     def test_climate_history_is_separate_from_trips(self):
         t = app.now()
         with app.db_lock, app.db() as c:

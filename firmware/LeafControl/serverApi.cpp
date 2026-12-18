@@ -32,6 +32,7 @@
 extern float currentSOC;
 extern float cabinTemp;
 extern bool isHvacOn;
+extern uint16_t hvacTimerRemainingMinutes();
 extern bool isChargingNow;
 extern bool doorFL, doorFR, doorRL, doorRR, doorTrunk;
 extern int8_t lockState;
@@ -918,11 +919,11 @@ static String stateJson() {
              (double)evData.tpmsPsi[2], (double)evData.tpmsPsi[3],
              (unsigned)evData.tpmsSeen);
   }
-  char body[760];
+  char body[820];
   snprintf(body, sizeof(body),
            "{\"ts\":%lu,\"soc\":%.1f,\"odo\":%.0f,\"cabin\":%.1f,\"amb\":%.1f,"
            "\"batt\":%.1f,\"pack_v\":%.1f,\"pack_kw\":%.2f,\"v12\":%.1f,"
-           "\"hvac\":%d,\"charging\":%d,\"locked\":%d,\"doors\":%d,\"soh\":%d,\"spd\":%.1f,"
+           "\"hvac\":%d,\"hvac_timer\":%u,\"charging\":%d,\"locked\":%d,\"doors\":%d,\"soh\":%d,\"spd\":%.1f,"
            "\"bus_age_s\":%lu,\"profile\":\"%s\",\"profile_mode\":\"%s\","
            "\"sim_kb\":%lu,\"sim_limit_mb\":%d,\"sim_blocked\":%d,"
            "\"gids\":%d,\"cdelta\":%d,\"sel\":%d%s}",
@@ -931,7 +932,7 @@ static String stateJson() {
            (double)evData.odometerKm,
            cabinTemp, evData.ambientTemp,
            evData.batteryTemp, packV, packKw, 0.0,
-           isHvacOn ? 1 : 0, (isChargingNow || tripLogIsCharging()) ? 1 : 0,
+           isHvacOn ? 1 : 0, (unsigned)hvacTimerRemainingMinutes(), (isChargingNow || tripLogIsCharging()) ? 1 : 0,
            (lockState == 1) ? 1 : 0,
            (doorFL || doorFR || doorRL || doorRR || doorTrunk) ? 1 : 0,
             evData.soh, (double)evSpeedKph(),

@@ -2528,6 +2528,31 @@ class Api(BaseHTTPRequestHandler):
             tariff = {"day": 0.0, "night": 0.0, "from": 0, "to": 7}
         soc = st.get("soc", -1)
         charging = bool(st.get("charging"))
+        # The board never sends its climate countdown in the sync payload, and
+        # the old firmware loses the deadline when it re-arms climate internally
+        # (a failed command + hvac_retry leaves timer=0 forever). The server
+        # armed the command, so it can answer the countdown itself: minutes
+        # from the newest clim_on, counted from delivery, cleared by clim_off.
+        hvac_timer = 0
+        try:
+            hvac_timer = max(0, int(st.get("hvac_timer") or 0))
+        except (TypeError, ValueError):
+            hvac_timer = 0
+        if hvac_timer == 0 and st.get("hvac"):
+            try:
+                with read_db() as c:
+                    row = c.execute(
+                        "SELECT name,args,COALESCE(delivered_at,created_at) AS at FROM commands"
+                        " WHERE device_id=? AND name IN ('clim_on','clim_off')"
+                        " AND COALESCE(delivered_at,created_at) > ?"
+                        " ORDER BY id DESC LIMIT 1",
+                        (d["id"], now() - 7200),
+                    ).fetchone()
+                if row and row["name"] == "clim_on":
+                    mins = int(json.loads(row["args"] or "{}").get("minutes") or 15)
+                    hvac_timer = max(0, int(mins - (now() - row["at"]) // 60))
+            except (TypeError, ValueError):
+                hvac_timer = 0
         online_now = (now() - (d["last_seen"] or 0)) < ONLINE_WINDOW_S
         payload = {
             "online": online_now,
@@ -2549,7 +2574,7 @@ class Api(BaseHTTPRequestHandler):
             "charging": charging,
             "charger": "charging" if charging else "",
             "hvac": bool(st.get("hvac")),
-            "hvac_timer": 0,
+            "hvac_timer": hvac_timer,
             "setpoint": 22,
             "fan": 0,
             "heat": False,

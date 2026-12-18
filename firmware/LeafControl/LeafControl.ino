@@ -31,8 +31,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.190"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: call poll no longer blocks the loop (web server responsive)"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.257"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: honest link report, climate history split"
+#define LEAF_FIRMWARE_VERSION "FR-2can.258"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: climate countdown in telemetry, bounded retry session"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -691,6 +691,7 @@ static const uint16_t kHvacDefaultMinutes = 15;
 uint16_t hvacMinutesOrDefault(uint16_t minutes) {
   if (validHvacMinutes(minutes) && minutes > 0) return minutes;
   uint16_t last = (uint16_t)getClimateMinutes();
+
   if (validHvacMinutes(last) && last > 0) return last;
   return kHvacDefaultMinutes;
 }
@@ -699,6 +700,13 @@ uint16_t hvacTimerRemainingMinutes() {
   if (hvacTimerEndsMs == 0) return 0;
   long remaining = (long)(hvacTimerEndsMs - millis());
   return remaining > 0 ? (uint16_t)((remaining + 59999L) / 60000L) : 0;
+}
+
+// True when a bounded remote-climate session is running (either clock form).
+// hvacOnFrameTick() re-arms the deadline after an internal retry only when the
+// session is unbounded, so a live countdown is never shortened by the retry.
+bool hvacSessionBounded() {
+  return hvacTimerEndsMs != 0 || hvacDeadlineEpoch != 0;
 }
 
 void cancelHvacTimer() {

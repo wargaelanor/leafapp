@@ -906,6 +906,13 @@ void hvacOnFrameTick() {
     Serial.println("[hvac] 0x54B не подтверждает запуск — повтор OVMS-кадром 4E 08 12 00");
     setHvacOnFrame(false);
     hvacFrameCheckAtMs = millis() + 6000UL;
+    // The retry also owns the session limit. After a deep sleep the millisecond
+    // deadline is gone and only the epoch survives; when even that is missing
+    // (the failed server command never reached its timer), a retry would start
+    // an unbounded session. Arm the user's last duration instead.
+    extern void armHvacTimer(uint16_t minutes);
+    extern bool hvacSessionBounded();
+    if (!hvacSessionBounded()) armHvacTimer(0);
     startSequence(CanSequence::HVAC_ON, millis(), "hvac_retry");
 }
 
