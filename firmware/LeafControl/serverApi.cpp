@@ -933,7 +933,7 @@ static String stateJson() {
            cabinTemp, evData.ambientTemp,
            evData.batteryTemp, packV, packKw, 0.0,
            isHvacOn ? 1 : 0, (unsigned)hvacTimerRemainingMinutes(), (isChargingNow || tripLogIsCharging()) ? 1 : 0,
-           (lockState == 1) ? 1 : 0,
+           (int)lockState,
            (doorFL || doorFR || doorRL || doorRR || doorTrunk) ? 1 : 0,
             evData.soh, (double)evSpeedKph(),
            (unsigned long)busAgeSeconds(), leafProfileName(), leafProfileModeName(),

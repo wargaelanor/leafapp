@@ -735,6 +735,73 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(app.normalize_link("none", 0, "ping"), "modem")
         self.assertEqual(app.normalize_link("wifi", -55, "ping"), "wifi")
 
+    def test_door_lock_is_kept_locked_when_sleeping_bus_reports_open(self):
+        # FR-2can.255 collapses "never saw a trustworthy open edge" to locked=0,
+        # and a bus that is just waking reads the 0x60D lock bit as 0 while the
+        # car is physically locked. The server must keep the last trusted state.
+        status, enrolled, _ = self.request("POST", "/api/device/enroll", {
+            "serial": "lock-truth", "login": "lock-truth", "fw": "FR-2can.255"})
+        self.assertEqual(status, 200)
+        headers = {"Authorization": "Bearer " + enrolled["device_token"]}
+        t = app.now()
+        # 1) A real LOCK edge: locked=1 must be stored and served.
+        status, _, _ = self.request("POST", "/api/device/sync", {
+            "ts": t, "soc": 70, "locked": 1, "doors": 0, "spd": 0}, headers)
+        self.assertEqual(status, 200)
+        with app.db_lock, app.db() as c:
+            sj = json.loads(c.execute("SELECT state_json FROM devices WHERE id=?",
+                                      (enrolled["device_id"],)).fetchone()[0])
+        self.assertEqual(sj["locked"], 1)
+        # 2) Minutes later the board wakes the sleeping bus and reports locked=0
+        # with no door open and no movement. That reading is a lie: keep 1.
+        status, _, _ = self.request("POST", "/api/device/sync", {
+            "ts": t + 30, "soc": 70, "locked": 0, "doors": 0, "spd": 0}, headers)
+        with app.db_lock, app.db() as c:
+            sj = json.loads(c.execute("SELECT state_json FROM devices WHERE id=?",
+                                      (enrolled["device_id"],)).fetchone()[0])
+        self.assertEqual(sj["locked"], 1)
+        # 3) A genuine open is still accepted: a door is ajar.
+        status, _, _ = self.request("POST", "/api/device/sync", {
+            "ts": t + 60, "soc": 70, "locked": 0, "doors": 1, "spd": 0}, headers)
+        with app.db_lock, app.db() as c:
+            sj = json.loads(c.execute("SELECT state_json FROM devices WHERE id=?",
+                                      (enrolled["device_id"],)).fetchone()[0])
+        self.assertEqual(sj["locked"], 0)
+        # 4) A remote unlock executed just now also validates an open reading.
+        with app.db_lock, app.db() as c:
+            c.execute("UPDATE devices SET state_json=? WHERE id=?",
+                      (json.dumps({"ts": t + 60, "locked": 1}), enrolled["device_id"]))
+            c.execute(
+                "INSERT INTO commands(device_id,name,args,status,created_at,delivered_at,acked_at)"
+                " VALUES(?,?,?,?,?,?,?)",
+                (enrolled["device_id"], "unlock", "{}", "done", t + 85, t + 86, t + 87))
+        status, _, _ = self.request("POST", "/api/device/sync", {
+            "ts": t + 90, "soc": 70, "locked": 0, "doors": 0, "spd": 0}, headers)
+        with app.db_lock, app.db() as c:
+            sj = json.loads(c.execute("SELECT state_json FROM devices WHERE id=?",
+                                      (enrolled["device_id"],)).fetchone()[0])
+        self.assertEqual(sj["locked"], 0)
+        # 5) Movement (driving unlocked) also counts as evidence.
+        with app.db_lock, app.db() as c:
+            c.execute("UPDATE devices SET state_json=? WHERE id=?",
+                      (json.dumps({"ts": t + 100, "locked": 1}), enrolled["device_id"]))
+        status, _, _ = self.request("POST", "/api/device/sync", {
+            "ts": t + 120, "soc": 70, "locked": 0, "doors": 0, "spd": 40}, headers)
+        with app.db_lock, app.db() as c:
+            sj = json.loads(c.execute("SELECT state_json FROM devices WHERE id=?",
+                                      (enrolled["device_id"],)).fetchone()[0])
+        self.assertEqual(sj["locked"], 0)
+        # 6) No prior state at all: the raw (unknown) value is stored as-is.
+        status, enrolled2, _ = self.request("POST", "/api/device/enroll", {
+            "serial": "lock-truth-2", "login": "lock-truth-2", "fw": "FR-2can.259"})
+        headers2 = {"Authorization": "Bearer " + enrolled2["device_token"]}
+        status, _, _ = self.request("POST", "/api/device/sync", {
+            "ts": app.now(), "soc": 70, "locked": -1}, headers2)
+        with app.db_lock, app.db() as c:
+            sj = json.loads(c.execute("SELECT state_json FROM devices WHERE id=?",
+                                      (enrolled2["device_id"],)).fetchone()[0])
+        self.assertEqual(sj["locked"], -1)
+
     def test_climate_countdown_survives_command_failure(self):
         status, enrolled, _ = self.request("POST", "/api/device/enroll", {
             "serial": "clim-clock", "login": "clim-clock", "fw": "255"})

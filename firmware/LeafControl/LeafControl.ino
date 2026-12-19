@@ -28,11 +28,11 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.191"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: climate countdown in telemetry, honest link, climate history"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.192"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: trusted door-lock state (sleep bus no longer fakes open)"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.258"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: climate countdown in telemetry, bounded retry session"
+#define LEAF_FIRMWARE_VERSION "FR-2can.259"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: trusted door-lock state, honest tri-state lock in telemetry"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -2660,7 +2660,26 @@ void handleDoorStatus(bool fl, bool fr, bool rl, bool rr, bool trunk) {
 
 void handleLockStatus(bool locked) {
   noteCarActivity();
-  lockState = locked ? 1 : 0;
+  // The 0x60D "locked" bit is an event, not a level: right after a real LOCK the
+  // BCM drives it to 1, but on a bus that is just waking from sleep it reads 0
+  // even though the doors are physically locked. OVMS stops repeating once the
+  // requested state is seen for the same reason. So a "locked" edge is always
+  // trusted, but an "unlocked" reading only counts when something independent
+  // proves the car is genuinely awake and open: READY, an open door, or an
+  // in-flight UNLOCK command. Otherwise keep the last known state instead of
+  // showing "open" hours after the user locked the car with the door button.
+  if (locked) {
+    lockState = 1;
+    return;
+  }
+  bool doorsOpen = doorFL || doorFR || doorRL || doorRR || doorTrunk;
+  bool cmdUnlock = (activeSequence == CanSequence::UNLOCK_DOORS);
+  bool carAwake = (evData.vehicleOn == 1);
+  if (doorsOpen || cmdUnlock || carAwake) {
+    lockState = 0;
+  }
+  // A sleeping/just-woken car reporting 0 with no other evidence: leave
+  // lockState as-is (last trusted value or -1 unknown) rather than lying.
 }
 
 void handleHeadlightsStatus(bool on) {

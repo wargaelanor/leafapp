@@ -1156,6 +1156,56 @@ def normalize_link(link, rssi, endpoint):
     return link
 
 
+def _recent_unlock(c, dev_id, now_ts):
+    """A remote unlock executed in the last 3 min makes an 'open' reading real."""
+    try:
+        row = c.execute(
+            "SELECT name FROM commands"
+            " WHERE device_id=? AND name IN ('lock','unlock')"
+            " AND acked_at IS NOT NULL AND acked_at > ?"
+            " ORDER BY id DESC LIMIT 1",
+            (dev_id, now_ts - 180),
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    return bool(row and row["name"] == "unlock")
+
+
+def normalize_lock(new, prev, data, c, dev_id, now_ts):
+    """Truth out the board's lock field.
+
+    FR-2can.255 collapses lockState to 0/1, and a just-woken sleeping bus reads
+    the 0x60D 'locked' bit as 0 even when the doors are physically locked (the
+    bit is an event, not a level - OVMS stops repeating once the requested state
+    is seen). Firmware 259 fixes this on the board and reports a real tri-state
+    (-1 unknown / 0 open / 1 locked), but old boards still send 0 for "never saw
+    a trustworthy open edge". So an 'open' reading is accepted only with
+    independent evidence that the car is genuinely open (a door ajar, movement,
+    or a just-run remote unlock); otherwise the last known locked state is kept.
+    """
+    try:
+        new = int(new)
+    except (TypeError, ValueError):
+        new = -1
+    if new == 1:
+        return 1
+    if prev is None:
+        return new
+    try:
+        doors_open = int(data.get("doors") or 0) == 1
+    except (TypeError, ValueError):
+        doors_open = False
+    try:
+        moving = float(data.get("spd") or 0) >= 3.0
+    except (TypeError, ValueError):
+        moving = False
+    if new == 0 and (doors_open or moving or _recent_unlock(c, dev_id, now_ts)):
+        return 0
+    # "open" with no supporting evidence (or an explicit unknown from new
+    # firmware): keep the last trusted state instead of showing an open door.
+    return prev
+
+
 def note_device_contact(c: sqlite3.Connection, dev: sqlite3.Row, endpoint: str,
                         data: dict | None = None) -> None:
     """Log an online transition or link change before last_seen is refreshed.
@@ -2173,6 +2223,14 @@ class Api(BaseHTTPRequestHandler):
 
         state_json = json.dumps(data, ensure_ascii=False)
         with db_lock, db() as c:
+            if "locked" in data:
+                try:
+                    prev_state = json.loads(dev["state_json"] or "{}")
+                except (TypeError, ValueError):
+                    prev_state = {}
+                data["locked"] = normalize_lock(data.get("locked"), prev_state.get("locked"),
+                                                data, c, dev["id"], now())
+                state_json = json.dumps(data, ensure_ascii=False)
             note_device_contact(c, dev, "sync", {"link": link, "rssi": rssi, "fw": fw})
             c.execute(
                 "UPDATE devices SET state_json=?, state_ts=?, last_seen=?, last_link=?, last_rssi=?,"
@@ -2290,6 +2348,13 @@ class Api(BaseHTTPRequestHandler):
         if not now() - 365 * 86400 <= ts <= now() + 300:
             return self.err(400, "bad timestamp")
         with db_lock, db() as c:
+            if "locked" in data:
+                try:
+                    prev_state = json.loads(dev["state_json"] or "{}")
+                except (TypeError, ValueError):
+                    prev_state = {}
+                data["locked"] = normalize_lock(data.get("locked"), prev_state.get("locked"),
+                                                data, c, dev["id"], now())
             note_device_contact(c, dev, "state")
             c.execute(
                 "UPDATE devices SET state_json=?, state_ts=?, last_seen=?, bus_age_s=? WHERE id=?",
@@ -2580,7 +2645,7 @@ class Api(BaseHTTPRequestHandler):
             "heat": False,
             "cool": False,
             "vent": 0,
-            "lock": 1 if st.get("locked") else 0,
+            "lock": -1 if st.get("locked") is None else int(st.get("locked") or 0),
             "locking": True,
             "lights": 0,
             "v": st.get("pack_v", -1),
