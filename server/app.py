@@ -3990,6 +3990,10 @@ class PlainDeviceApi(Api):
     включительно обрезает путь при явном порте в URL ("host:8090/путь" → "host"),
     поэтому скачивание по plain-порту приходит именно на "/". Образ публичен и
     по HTTPS (/fw/...), так что раздача его здесь ничего не раскрывает.
+
+    Тот же смысл у GET /fw/<имя>: на Wi-Fi дома плата переписывает OTA-ссылку на
+    cfgLan (plain-порт), и до этой правки такой запрос получал 403 — прошивка
+    255 отваливала OTA с "http403" именно так, даже при сильном сигнале.
     """
 
     def route(self, method: str):
@@ -4000,6 +4004,15 @@ class PlainDeviceApi(Api):
             name = fw_latest_name(board if board in FW_NAME_PATTERNS else "T2CAN")
             if not name:
                 return self.err(404, "no firmware")
+            data = fw_bytes(name)
+            if data is None:
+                return self.err(404, "no firmware")
+            return self._send(200, data, "application/octet-stream",
+                              {"Content-Disposition": "attachment; filename=" + name})
+        if method == "GET" and path.startswith("/fw/"):
+            name = path[len("/fw/"):]
+            if not re.fullmatch(r"(?:FR-2can|FR-TCall|t2can|tcall)[._-]\d+(?:_nui)?\.bin", name, re.I):
+                return self.err(404, "bad name")
             data = fw_bytes(name)
             if data is None:
                 return self.err(404, "no firmware")

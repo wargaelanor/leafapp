@@ -461,6 +461,20 @@ class ApiContractTests(unittest.TestCase):
             conn.request("GET", "/api/health")
             self.assertEqual(conn.getresponse().status, 403)
             conn.close()
+            # FR-2can.226+ rewrites the OTA URL to the plain LAN port and keeps
+            # the /fw/ path: that must be the image too, or OTA dies on 403
+            # (the "http403" nack seen on the home network).
+            conn = http.client.HTTPConnection("127.0.0.1", plain.server_port)
+            conn.request("GET", "/fw/" + name)
+            resp = conn.getresponse()
+            raw = resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(len(raw), os.path.getsize(os.path.join(app.WEB_DIR, "fw", name)))
+            conn = http.client.HTTPConnection("127.0.0.1", plain.server_port)
+            conn.request("GET", "/fw/app.py")
+            self.assertEqual(conn.getresponse().status, 404)
+            conn.close()
         finally:
             plain.shutdown()
             plain.server_close()
