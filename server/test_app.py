@@ -801,6 +801,30 @@ class ApiContractTests(unittest.TestCase):
             sj = json.loads(c.execute("SELECT state_json FROM devices WHERE id=?",
                                       (enrolled2["device_id"],)).fetchone()[0])
         self.assertEqual(sj["locked"], -1)
+        # 7) The historical lie repairs itself: device 3 above carries a stale
+        # locked=0 written before this rule existed, but the board had acked a
+        # remote LOCK (done). The anchor overrides the phantom "open".
+        with app.db_lock, app.db() as c:
+            c.execute("UPDATE devices SET state_json=? WHERE id=?",
+                      (json.dumps({"ts": t + 9999, "locked": 0}), enrolled["device_id"]))
+            c.execute(
+                "INSERT INTO commands(device_id,name,args,status,created_at,delivered_at,acked_at)"
+                " VALUES(?,?,?,?,?,?,?)",
+                (enrolled["device_id"], "lock", "{}", "done", t + 9900, t + 9901, t + 9902))
+        status, _, _ = self.request("POST", "/api/device/sync", {
+            "ts": t + 15, "soc": 70, "locked": 0, "doors": 0, "spd": 0}, headers)
+        with app.db_lock, app.db() as c:
+            sj = json.loads(c.execute("SELECT state_json FROM devices WHERE id=?",
+                                      (enrolled["device_id"],)).fetchone()[0])
+        self.assertEqual((sj["locked"], sj["lock_ts"]), (1, t + 9902))
+        # 8) With a trusted marker present, the marker (not the command anchor)
+        # is what gets kept across a lying wake.
+        status, _, _ = self.request("POST", "/api/device/sync", {
+            "ts": t + 45, "soc": 70, "locked": 0, "doors": 0, "spd": 0}, headers)
+        with app.db_lock, app.db() as c:
+            sj = json.loads(c.execute("SELECT state_json FROM devices WHERE id=?",
+                                      (enrolled["device_id"],)).fetchone()[0])
+        self.assertEqual((sj["locked"], sj["lock_ts"]), (1, t + 9902))
 
     def test_climate_countdown_survives_command_failure(self):
         status, enrolled, _ = self.request("POST", "/api/device/enroll", {

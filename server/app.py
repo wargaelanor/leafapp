@@ -1171,8 +1171,30 @@ def _recent_unlock(c, dev_id, now_ts):
     return bool(row and row["name"] == "unlock")
 
 
-def normalize_lock(new, prev, data, c, dev_id, now_ts):
-    """Truth out the board's lock field.
+def _lock_anchor(c, dev_id):
+    """Authoritative lock value from the last executed remote lock/unlock.
+
+    The board only acks lock/unlock after it has observed the matching CAN edge
+    (firmware checks lockState==1 for lock, ==0 for unlock), so the newest done
+    command is ground truth at its ack time - unlike a plain 0x60D reading from
+    a bus that is just waking, whose lock bit is a lie.
+    """
+    try:
+        row = c.execute(
+            "SELECT name,acked_at FROM commands"
+            " WHERE device_id=? AND name IN ('lock','unlock') AND status='done'"
+            " AND acked_at IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (dev_id,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    return (1 if row["name"] == "lock" else 0), int(row["acked_at"])
+
+
+def normalize_lock(new, prev, prev_trusted, data, c, dev_id, now_ts):
+    """Truth out the board's lock field. Returns (value, trusted_ts).
 
     FR-2can.255 collapses lockState to 0/1, and a just-woken sleeping bus reads
     the 0x60D 'locked' bit as 0 even when the doors are physically locked (the
@@ -1181,16 +1203,16 @@ def normalize_lock(new, prev, data, c, dev_id, now_ts):
     (-1 unknown / 0 open / 1 locked), but old boards still send 0 for "never saw
     a trustworthy open edge". So an 'open' reading is accepted only with
     independent evidence that the car is genuinely open (a door ajar, movement,
-    or a just-run remote unlock); otherwise the last known locked state is kept.
+    or a just-run remote unlock); otherwise the last trusted state is kept.
+    When even that state was written before this rule existed (no trusted
+    marker), the acked remote lock/unlock command re-anchors the truth.
     """
     try:
         new = int(new)
     except (TypeError, ValueError):
         new = -1
     if new == 1:
-        return 1
-    if prev is None:
-        return new
+        return 1, now_ts
     try:
         doors_open = int(data.get("doors") or 0) == 1
     except (TypeError, ValueError):
@@ -1200,10 +1222,17 @@ def normalize_lock(new, prev, data, c, dev_id, now_ts):
     except (TypeError, ValueError):
         moving = False
     if new == 0 and (doors_open or moving or _recent_unlock(c, dev_id, now_ts)):
-        return 0
+        return 0, now_ts
     # "open" with no supporting evidence (or an explicit unknown from new
     # firmware): keep the last trusted state instead of showing an open door.
-    return prev
+    if prev is not None and prev_trusted:
+        return prev, prev_trusted
+    anchor = _lock_anchor(c, dev_id)
+    if anchor is not None and prev is not None:
+        return anchor
+    if prev is not None:
+        return prev, prev_trusted
+    return new, 0
 
 
 def note_device_contact(c: sqlite3.Connection, dev: sqlite3.Row, endpoint: str,
@@ -2228,8 +2257,9 @@ class Api(BaseHTTPRequestHandler):
                     prev_state = json.loads(dev["state_json"] or "{}")
                 except (TypeError, ValueError):
                     prev_state = {}
-                data["locked"] = normalize_lock(data.get("locked"), prev_state.get("locked"),
-                                                data, c, dev["id"], now())
+                data["locked"], data["lock_ts"] = normalize_lock(
+                    data.get("locked"), prev_state.get("locked"), prev_state.get("lock_ts") or 0,
+                    data, c, dev["id"], now())
                 state_json = json.dumps(data, ensure_ascii=False)
             note_device_contact(c, dev, "sync", {"link": link, "rssi": rssi, "fw": fw})
             c.execute(
@@ -2353,8 +2383,9 @@ class Api(BaseHTTPRequestHandler):
                     prev_state = json.loads(dev["state_json"] or "{}")
                 except (TypeError, ValueError):
                     prev_state = {}
-                data["locked"] = normalize_lock(data.get("locked"), prev_state.get("locked"),
-                                                data, c, dev["id"], now())
+                data["locked"], data["lock_ts"] = normalize_lock(
+                    data.get("locked"), prev_state.get("locked"), prev_state.get("lock_ts") or 0,
+                    data, c, dev["id"], now())
             note_device_contact(c, dev, "state")
             c.execute(
                 "UPDATE devices SET state_json=?, state_ts=?, last_seen=?, bus_age_s=? WHERE id=?",
