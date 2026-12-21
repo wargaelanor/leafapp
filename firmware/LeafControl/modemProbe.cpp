@@ -298,7 +298,7 @@ static String modemProbeRun() {
   }
 
   log += "\n--- проверка интернета (TCP до сервера:80) ---\n";
-      String host = "leaf.wargaelanor.keenetic.link";
+      String host = "leaf.controll.netcraze.pro";
       String start = ask(("AT+CIPSTART=\"TCP\",\"" + host + "\",80").c_str(), 12000, log);
       tcpOk = start.indexOf("CONNECT OK") >= 0 || start.indexOf("ALREADY CONNECT") >= 0;
       if (tcpOk) {

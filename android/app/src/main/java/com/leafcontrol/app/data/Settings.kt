@@ -28,8 +28,19 @@ object Settings {
 
     /** LeafControl server (the same address the app talks to). */
     var serverUrl: String
-        get() = p.getString("server_url", "https://leaf.wargaelanor.keenetic.link")
-            ?: "https://leaf.wargaelanor.keenetic.link"
+        get() {
+            val raw = p.getString("server_url", "https://leaf.controll.netcraze.pro")
+                ?: "https://leaf.controll.netcraze.pro"
+            // The router's DDNS was renamed from wargaelanor.keenetic.link in
+            // December 2026 and the old name is dead (410). Stored settings from
+            // earlier installs must migrate once, or the app looks unreachable.
+            if (raw.contains("leaf.wargaelanor.keenetic.link")) {
+                val fixed = raw.replace("leaf.wargaelanor.keenetic.link", "leaf.controll.netcraze.pro")
+                p.edit().putString("server_url", fixed).apply()
+                return fixed
+            }
+            return raw
+        }
         set(v) = p.edit().putString("server_url", v.trim().trimEnd('/')).apply()
 
     var serverUser: String

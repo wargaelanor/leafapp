@@ -28,11 +28,11 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.192"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: trusted door-lock state (sleep bus no longer fakes open)"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.193"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: server domain moved to controll.netcraze.pro"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.259"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: trusted door-lock state, honest tri-state lock in telemetry"
+#define LEAF_FIRMWARE_VERSION "FR-2can.260"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: server domain moved to controll.netcraze.pro"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).

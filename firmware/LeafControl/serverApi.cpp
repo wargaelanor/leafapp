@@ -44,7 +44,7 @@ extern const char* leafFwVersion;
 
 // Адрес сервера по умолчанию. Можно переопределить в NVS (ключ "base").
 #ifndef LEAF_SERVER_BASE
-#define LEAF_SERVER_BASE "https://leaf.wargaelanor.keenetic.link"
+#define LEAF_SERVER_BASE "https://leaf.controll.netcraze.pro"
 #endif
 
 static Preferences prefs;
@@ -220,7 +220,7 @@ static bool splitUrl(const char* url, String& host, uint16_t& port, String& path
 static int tlsVerifyFails = 0;          // подряд идущих X509-неудач
 static const int TLS_FAIL_LIMIT = 3;    // после 3 подряд — fallback на setInsecure
 
-// Имя leaf.wargaelanor.keenetic.link резолвится в два адреса (Keenetic DyDNS),
+// Имя leaf.controll.netcraze.pro резолвится в два адреса (DDNS роутера),
 // и один из них отдаёт сертификат на *.keenetic.link: проверка имени там падает
 // всегда, и плата оставалась без связи до перезагрузки. Поэтому после серии
 // X509-неудач переходим на работу без проверки цепочки и держим этот режим,
@@ -793,7 +793,7 @@ static void setStatus(const char* s) {
 // не проходит, чтобы по serial было видно, где именно обрыв.
 static void netDiag() {
   IPAddress ip;
-  int ok = WiFi.hostByName("leaf.wargaelanor.keenetic.link", ip);
+  int ok = WiFi.hostByName("leaf.controll.netcraze.pro", ip);
   Serial.printf("[srv] net ip=%s gw=%s dns=%s resolve=%d(%s)\n",
                 WiFi.localIP().toString().c_str(),
                 WiFi.gatewayIP().toString().c_str(),

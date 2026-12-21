@@ -46,7 +46,7 @@ ONLINE_WINDOW_S = 90
 GEAR_TEXT = {1: "P", 2: "R", 3: "N", 4: "D", 7: "Eco"}
 
 # Публичный адрес этого сервера (для ссылок на прошивки и APK).
-SERVER_BASE = os.environ.get("LEAF_SERVER_BASE", "https://leaf.wargaelanor.keenetic.link")
+SERVER_BASE = os.environ.get("LEAF_SERVER_BASE", "https://leaf.controll.netcraze.pro")
 
 # CAN-сессии платы (тестовый режим): файлы лежат рядом с базой и не теряются
 # при перезапуске контейнера.

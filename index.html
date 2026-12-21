@@ -3179,7 +3179,7 @@ async function fwCheck(){
       const l = await (await fetch('/api/link', {cache:'no-store', signal:fetchTimeout(5000)})).json();
       if(l && l.server) base = String(l.server).replace(/\/+$/, '');
     }catch(e){ base = ''; }
-    if(!base) base = 'https://leaf.wargaelanor.keenetic.link';
+    if(!base) base = 'https://leaf.controll.netcraze.pro';
     const r = await fetch(base + '/api/fw/latest?board=' + kind,
       {cache:'no-store', signal:fetchTimeout(15000)});
     if(!r.ok) throw 0;
