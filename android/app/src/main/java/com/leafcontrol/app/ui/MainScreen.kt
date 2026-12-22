@@ -1509,12 +1509,16 @@ private fun HistoryScreen(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onExcel, modifier = Modifier.weight(1f)) {
+                // Tighter horizontal padding: with maxLines=1 the default 24dp
+                // insets clipped "Excel" to "Exce" on narrow phones.
+                OutlinedButton(onClick = onExcel, modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
                     Icon(Icons.Outlined.FileDownload, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
                     Text("Excel", fontSize = 12.sp, maxLines = 1)
                 }
-                OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
                     Icon(Icons.Outlined.FileDownload, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
                     Text("CSV", fontSize = 12.sp, maxLines = 1)
@@ -1522,7 +1526,8 @@ private fun HistoryScreen(
                 // "Очистить" is the longest label of the three: equal thirds
                 // made it fold into "Очисти/ть" on narrow phones, so the clear
                 // button takes a larger share and none of the labels may wrap.
-                OutlinedButton(onClick = onClear, modifier = Modifier.weight(1.6f)) {
+                OutlinedButton(onClick = onClear, modifier = Modifier.weight(1.6f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
                     Icon(Icons.Outlined.Delete, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
                     Text("Очистить", fontSize = 12.sp, maxLines = 1)
