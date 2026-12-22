@@ -1867,17 +1867,22 @@ private fun TripCard(t: Trip, onDelete: (Trip) -> Unit) {
                 if (kmPerKwh != null) HistoryValue(fmt(kmPerKwh, 1), "км/кВт·ч")
             }
             // The price used to sit at the right end of the metric row and got
-            // squeezed out of the frame on narrow phones; it now shares the
-            // quiet "Заряд" line, where the full word "стоимость" fits.
+            // squeezed out of the frame on narrow phones; it now owns the right
+            // end of this quiet line while "Заряд" stays on the left.
             val costRub = LeafRepo.cost(t)
-            if ((t.startSoc != null && t.endSoc != null) || costRub > 0.5) {
-                Text(
-                    listOfNotNull(
-                        if (t.startSoc != null && t.endSoc != null) "Заряд ${t.startSoc}→${t.endSoc}%" else null,
-                        if (costRub > 0.5) "стоимость ${costRub.toInt()} ₽" else null,
-                    ).joinToString(" · "),
-                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            val socTxt = if (t.startSoc != null && t.endSoc != null) "Заряд ${t.startSoc}→${t.endSoc}%" else null
+            if (socTxt != null || costRub > 0.5) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(socTxt ?: "", fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    if (costRub > 0.5) {
+                        Text("стоимость ${costRub.toInt()} ₽", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                }
             }
             if (open) {
                 Spacer(Modifier.height(8.dp))
@@ -1946,17 +1951,22 @@ private fun ChargeCard(c: Charge, onDelete: (Charge) -> Unit) {
                     if (hours > 0.05) HistoryValue(fmt(c.energyWh / 1000.0 / hours, 1), "кВт")
                 }
             }
-            // Same as the trip card: the price rides the "Заряд" line with the
-            // full word, never squeezed to the edge of the frame.
+            // Same as the trip card: "Заряд" hugs the left, the full-word price
+            // hugs the right, and nothing can be cut off by the row edge.
             val costRub = LeafRepo.cost(c)
-            if ((c.startSoc != null && c.endSoc != null) || costRub > 0.5) {
-                Text(
-                    listOfNotNull(
-                        if (c.startSoc != null && c.endSoc != null) "Заряд ${c.startSoc}→${c.endSoc}%" else null,
-                        if (costRub > 0.5) "стоимость ${costRub.toInt()} ₽" else null,
-                    ).joinToString(" · "),
-                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            val socTxt = if (c.startSoc != null && c.endSoc != null) "Заряд ${c.startSoc}→${c.endSoc}%" else null
+            if (socTxt != null || costRub > 0.5) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(socTxt ?: "", fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    if (costRub > 0.5) {
+                        Text("стоимость ${costRub.toInt()} ₽", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                }
             }
             if (open) {
                 Spacer(Modifier.height(8.dp))
