@@ -1512,17 +1512,20 @@ private fun HistoryScreen(
                 OutlinedButton(onClick = onExcel, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Outlined.FileDownload, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Excel", fontSize = 12.sp)
+                    Text("Excel", fontSize = 12.sp, maxLines = 1)
                 }
                 OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Outlined.FileDownload, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("CSV", fontSize = 12.sp)
+                    Text("CSV", fontSize = 12.sp, maxLines = 1)
                 }
-                OutlinedButton(onClick = onClear, modifier = Modifier.weight(1f)) {
+                // "Очистить" is the longest label of the three: equal thirds
+                // made it fold into "Очисти/ть" on narrow phones, so the clear
+                // button takes a larger share and none of the labels may wrap.
+                OutlinedButton(onClick = onClear, modifier = Modifier.weight(1.6f)) {
                     Icon(Icons.Outlined.Delete, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Очистить", fontSize = 12.sp)
+                    Text("Очистить", fontSize = 12.sp, maxLines = 1)
                 }
             }
         }
