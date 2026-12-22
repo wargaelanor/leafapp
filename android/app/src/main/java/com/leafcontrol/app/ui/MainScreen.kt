@@ -122,6 +122,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -1501,7 +1502,7 @@ private fun HistoryScreen(
                         SummaryCell(fmt(kwh, 2), "кВт·ч", Modifier.weight(1f))
                     }
                 }
-                SummaryCell(if (rub > 0.5) "${rub.toInt()} ₽" else "—", "стоимость", Modifier.weight(1f))
+                SummaryCell(if (rub > 0.5) "${rub.toInt()} ₽" else "—", "цена", Modifier.weight(1f))
             }
         }
         item {
@@ -1558,8 +1559,10 @@ private fun SummaryCell(value: String, label: String, modifier: Modifier = Modif
             Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(value, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-            Text(label, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+            Text(label, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1861,7 +1864,7 @@ private fun TripCard(t: Trip, onDelete: (Trip) -> Unit) {
                 // Стоимость — справа, чтобы не путалась с расходом.
                 HistoryValue(
                     if (LeafRepo.cost(t) > 0.5) "${LeafRepo.cost(t).toInt()} ₽" else "—",
-                    "стоимость",
+                    "цена",
                 )
             }
             if (t.startSoc != null && t.endSoc != null) {
@@ -1936,7 +1939,7 @@ private fun ChargeCard(c: Charge, onDelete: (Charge) -> Unit) {
                 Spacer(Modifier.weight(1f))
                 HistoryValue(
                     if (LeafRepo.cost(c) > 0.5) "${LeafRepo.cost(c).toInt()} ₽" else "—",
-                    "стоимость",
+                    "цена",
                 )
             }
             if (c.startSoc != null && c.endSoc != null) {
@@ -1967,7 +1970,10 @@ private fun HistoryValue(value: String, label: String) {
     Row(verticalAlignment = Alignment.Bottom) {
         Text(value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.width(3.dp))
-        Text(label, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Narrow phones used to fold labels like "стоимость" into two-three
+        // syllable lines; the label must never wrap.
+        Text(label, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Visible)
     }
 }
 
