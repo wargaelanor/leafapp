@@ -30,7 +30,7 @@ data class Charge(
     val reason: String,
 )
 
-private const val DB_VERSION = 5
+private const val DB_VERSION = 6
 
 // A phone-recorded session and the board's own record of the same session
 // start within a minute of each other; these windows are deliberately loose.
@@ -117,6 +117,35 @@ object HistoryDb {
             if (oldVersion < 3) createSamples(db)
             if (oldVersion < 4) createSampleRanges(db)
             if (oldVersion < 5) createTombstones(db)
+            if (oldVersion < 6) {
+                // The board briefly reports charging after every drive; older
+                // builds stored that as 0 kWh "charges". Phone trip copies
+                // started at the first movement, often >10 min after the
+                // board's READY-on stamp, so the old window dedupe kept both.
+                db.execSQL(
+                    "DELETE FROM charges WHERE source='phone' AND energy_wh < 20 AND " +
+                        "(start_soc IS NULL OR end_soc IS NULL OR end_soc <= start_soc)"
+                )
+                val phoneTrips = ArrayList<Pair<Long, Long>>()
+                db.rawQuery(
+                    "SELECT start_ms, end_ms FROM trips WHERE source='phone'", null,
+                ).use { c -> while (c.moveToNext()) phoneTrips.add(c.getLong(0) to c.getLong(1)) }
+                for ((ps, pe) in phoneTrips) {
+                    db.rawQuery(
+                        "SELECT 1 FROM trips WHERE source IN('board','server') " +
+                            "AND (reason IS NULL OR reason<>'climate') " +
+                            "AND end_ms > ? AND start_ms < ? " +
+                            "AND MIN(?, end_ms) - MAX(?, start_ms) >= (? - ?) / 2 LIMIT 1",
+                        arrayOf(
+                            ps.toString(), pe.toString(), pe.toString(),
+                            ps.toString(), pe.toString(), ps.toString(),
+                        ),
+                    ).use { if (it.moveToFirst()) db.delete(
+                        "trips", "source='phone' AND start_ms=? AND end_ms=?",
+                        arrayOf(ps.toString(), pe.toString()),
+                    ) }
+                }
+            }
             // Future schema changes: ALTER TABLE ... ADD COLUMN here.
         }
 
@@ -194,6 +223,10 @@ object HistoryDb {
                         "AND ABS(end_ms - ?) <= $DEDUPE_END_MS",
                     arrayOf(t.startMs.toString(), t.endMs.toString()),
                 )
+                // The board starts a trip at READY-on, the phone only at the
+                // first odometer tick: the same drive can start >10 min apart,
+                // so the window above misses the phone copy.
+                dropPhoneOverlaps(db, "trips", kindFilter, t.startMs, t.endMs)
             }
             db.insertWithOnConflict("trips", null, tripValues(t), SQLiteDatabase.CONFLICT_REPLACE)
             db.setTransactionSuccessful()
@@ -223,6 +256,7 @@ object HistoryDb {
                         "AND ABS(end_ms - ?) <= $DEDUPE_END_MS",
                     arrayOf(c.startMs.toString(), c.endMs.toString()),
                 )
+                dropPhoneOverlaps(db, "charges", null, c.startMs, c.endMs)
             }
             db.insertWithOnConflict("charges", null, chargeValues(c), SQLiteDatabase.CONFLICT_REPLACE)
             db.setTransactionSuccessful()
@@ -326,6 +360,39 @@ object HistoryDb {
             "AND ABS(start_ms - ?) <= $DEDUPE_START_MS AND ABS(end_ms - ?) <= $DEDUPE_END_MS LIMIT 1",
         arrayOf(startMs.toString(), endMs.toString()),
     ).use { it.moveToFirst() }
+
+    /**
+     * Remove phone rows that cover the same event as an authoritative
+     * (board/server) record: at least half of the phone row's time span
+     * overlaps it. Phone-only rows (the board slept through a real drive)
+     * never overlap and are kept.
+     */
+    private fun dropPhoneOverlaps(
+        db: SQLiteDatabase,
+        table: String,
+        kindFilter: String?,
+        startMs: Long,
+        endMs: Long,
+    ) {
+        val sel = StringBuilder("SELECT start_ms, end_ms FROM $table WHERE source='phone'")
+        if (kindFilter != null) sel.append(" AND $kindFilter")
+        val doomed = ArrayList<Pair<Long, Long>>()
+        db.rawQuery(sel.toString(), null).use { c ->
+            while (c.moveToNext()) {
+                val ps = c.getLong(0)
+                val pe = c.getLong(1)
+                val overlap = minOf(pe, endMs) - maxOf(ps, startMs)
+                if (overlap > 0 && overlap * 2 >= (pe - ps)) doomed.add(ps to pe)
+            }
+        }
+        for ((ps, pe) in doomed) {
+            db.delete(
+                table,
+                "source='phone' AND start_ms=? AND end_ms=?",
+                arrayOf(ps.toString(), pe.toString()),
+            )
+        }
+    }
 
     private fun tripValues(t: Trip) = ContentValues().apply {
         put("start_ms", t.startMs)

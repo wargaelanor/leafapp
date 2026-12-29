@@ -450,7 +450,14 @@ class LeafMonitorService : Service() {
                 if (LeafRepo.isNight(now)) chargeWhNight += wh else chargeWhDay += wh
             } else if (!s.charging && chargeStart > 0) {
                 val dur = now - chargeStart
-                if ((dur >= 60_000L || chargeWh >= 20.0) &&
+                val socEnd = s.soc.takeIf { it >= 0 }?.toInt()
+                val socStart = chargeSocStart
+                // The board leaks a short "charging" flag right after READY goes
+                // off (residual charge voltage in the ACM frame): a session with
+                // neither energy nor an SOC rise is that leak, not a real charge.
+                val real = chargeWh >= 50.0 ||
+                    (socStart != null && socEnd != null && socEnd > socStart)
+                if ((dur >= 60_000L || chargeWh >= 20.0) && real &&
                     !HistoryDb.hasBoardChargeNear(chargeStart, now)
                 ) {
                     val rec = Charge(
