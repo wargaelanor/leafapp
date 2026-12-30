@@ -237,6 +237,14 @@ object HistoryDb {
                         "AND ABS(end_ms - ?) <= $DEDUPE_END_MS",
                     arrayOf(t.startMs.toString(), t.endMs.toString()),
                 )
+                // The same canonical event can arrive again with shifted bounds
+                // after a server-side repair; the PK would keep both copies.
+                if (rank == 2) db.delete(
+                    "trips",
+                    "source='server' AND $kindFilter AND ABS(start_ms - ?) <= $PRUNE_MATCH_MS " +
+                        "AND ABS(end_ms - ?) <= $DEDUPE_END_MS",
+                    arrayOf(t.startMs.toString(), t.endMs.toString()),
+                )
                 // The board starts a trip at READY-on, the phone only at the
                 // first odometer tick: the same drive can start >10 min apart,
                 // so the window above misses the phone copy.
@@ -267,6 +275,12 @@ object HistoryDb {
                 db.delete(
                     "charges",
                     "source IN ($losers) AND ABS(start_ms - ?) <= $DEDUPE_START_MS " +
+                        "AND ABS(end_ms - ?) <= $DEDUPE_END_MS",
+                    arrayOf(c.startMs.toString(), c.endMs.toString()),
+                )
+                if (rank == 2) db.delete(
+                    "charges",
+                    "source='server' AND ABS(start_ms - ?) <= $PRUNE_MATCH_MS " +
                         "AND ABS(end_ms - ?) <= $DEDUPE_END_MS",
                     arrayOf(c.startMs.toString(), c.endMs.toString()),
                 )
