@@ -28,8 +28,8 @@
 #include <Preferences.h>
 
 #if defined(LEAF_BOARD_TCALL) && (LEAF_BOARD_TCALL)
-#define LEAF_FIRMWARE_VERSION "FR-TCall.193"
-#define LEAF_FIRMWARE_DESCRIPTION "T-Call: server domain moved to controll.netcraze.pro"
+#define LEAF_FIRMWARE_VERSION "FR-TCall.194"
+#define LEAF_FIRMWARE_DESCRIPTION "T-Call: trips from movement, sleep-bus close, no phantom charging"
 #else
 #define LEAF_FIRMWARE_VERSION "FR-2can.261"
 #define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: trips from movement, sleep-bus close, no phantom charging"
