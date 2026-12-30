@@ -120,6 +120,7 @@ static float climSocStart = -1, climSocEnd = -1;
 
 // --- charge state --------------------------------------------------------
 static bool chgActive = false;
+static bool chgConfirmed = false;
 static uint32_t chgStartEpoch = 0;
 static unsigned long chgStartMs = 0;
 static float chgSocStart = -1;
@@ -618,6 +619,9 @@ void tripLogTick() {
   }
   bool evHolding = chgActive && evStop < 3;
   bool evCharging = (evChargeRaw && evSeen >= 3) || evHolding;
+  // Snapshot for the status JSON: what the tick itself believes, not the raw
+  // 0x390 latch (see tripLog.h).
+  chgConfirmed = evCharging;
   bool charging = chargerFrame || evCharging;
   // Гистерезис: пропадание одного кадра 0x390 (шлюз дремлет) не рвёт сессию.
   // 90 с после последнего признака зарядки — безопасно для 12 В и графиков.
@@ -639,20 +643,25 @@ void tripLogTick() {
   }
 
   // Energy of the interval, split by local time for the day/night tariff.
+  // The window tolerates a five-minute CAN stall: with the old 30 s cap a
+  // slow-responding bus silently dropped the energy of whole sessions.
   float wh = 0;
-  if (dtMs > 0 && dtMs < 30000UL && dataOk && v > 0) {
+  if (dtMs > 0 && dtMs < 300000UL && dataOk && v > 0) {
     wh = fabsf(v * i) * (dtMs / 3600000.0f);
   }
 
-  // Movement is the only honest trip trigger: vehicleOn on this car often
-  // stays 0/-1, and relying on it made the board skip whole drives.
   bool moved = odoMoving;
 
-  // READY starts the session even in P. Only a received OFF closes it;
-  // no motion, missing frames and switching to P are not trip boundaries.
-  if (!tripActive && epoch && ready && !charging && !evChargeRaw) {
+  // READY or real movement starts the session even in P: a short local drive
+  // often runs with the CAR-CAN gateway still asleep, so no fresh READY frame
+  // ever arrives, and a ready-only gate made the board skip whole drives.
+  // Missing frames and switching to P alone are not trip boundaries; only a
+  // received READY OFF (or a sleeping bus) closes the session.
+  if (!tripActive && epoch && !charging && !evChargeRaw && (ready || moving)) {
     tripActive = true;
-    tripStartMs = tripReadyMs;
+    tripStartMs = (ready && now >= tripReadyMs && now - tripReadyMs < 3600000UL)
+                      ? tripReadyMs
+                      : now;
     tripStartEpoch = epoch - (now - tripStartMs) / 1000UL;
     tripOdoStart = odoMoving ? lastOdo : odo;
     tripSocStart = tripSocEnd = soc;
@@ -667,8 +676,13 @@ void tripLogTick() {
     }
     if (tripReadySeen && !tripReady && epoch) {
       finishTrip("off");
+    } else if (epoch && !ready && evCanLastFrameAgeSec() > 900UL) {
+      // The bus fell silent without the board ever seeing a READY OFF edge
+      // (the car slept with the gateway closed). Close the trip instead of
+      // leaving it open for hours to swallow the next drive into one record.
+      finishTrip("asleep");
     } else {
-      if (dtMs > 0 && dtMs < 30000UL) {
+      if (dtMs > 0 && dtMs < 300000UL) {
         accTripMs += dtMs;
         if (speedKph > 0.5f) tripKmSpeed += speedKph * ((float)dtMs / 3600000.0f);
       }
@@ -707,7 +721,7 @@ void tripLogTick() {
       Serial.printf("[log] climate session started (%.0f W)\n", (double)powerW);
     }
   } else {
-    if (dtMs > 0 && dtMs < 30000UL) accClimMs += dtMs;
+    if (dtMs > 0 && dtMs < 300000UL) accClimMs += dtMs;
     if (soc >= 0) climSocEnd = soc;
     if (wh > 0) {
       climWh += wh;
@@ -738,7 +752,7 @@ void tripLogTick() {
     // started by regeneration during a drive instead of splitting that drive.
     finishCharge("moving");
   } else {
-    if (dtMs > 0 && dtMs < 30000UL) accChgMs += dtMs;
+    if (dtMs > 0 && dtMs < 300000UL) accChgMs += dtMs;
     if (soc >= 0) chgSocEnd = soc;
     if (wh > 0) {
       chgKwh += wh;
@@ -802,6 +816,10 @@ bool tripLogIsDriving() {
 
 bool tripLogIsCharging() {
   return chgActive;
+}
+
+bool tripLogChargeReport() {
+  return chgActive || chgConfirmed;
 }
 
 bool tripLogSessionActive() {

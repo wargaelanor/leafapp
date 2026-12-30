@@ -19,6 +19,11 @@ void tripLogNoteReady(bool ready);
 
 bool tripLogIsDriving();     // true while a trip is being recorded
 bool tripLogIsCharging();    // true while a charge session is being recorded
+// Status-facing charging flag: true only while a charge is actually measured
+// (active session or fresh EV current with a plug hint). The raw CAR-CAN
+// isChargingNow leaks for minutes after READY-off on this car and made
+// clients record phantom charges.
+bool tripLogChargeReport();
 
 // Идёт активная сессия (поездка/климат/зарядка/машина включена) — по ней
 // CanLogger пишет CAN-лог для разбора.

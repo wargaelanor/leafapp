@@ -610,6 +610,12 @@ def canonical_sessions(rows):
                          (bdur > 0 and b1 - b0 > bdur * 2 + 600))
                 if not stale or bkm <= 0 or pkm <= bkm * 1.2:
                     continue
+                # A board trip left open for hours (READY-off never seen) is
+                # not an early leg of the phone's drive: merging it hides a
+                # whole separate drive behind the phone record. Let the group
+                # fall back to scoring, which already penalises such monsters.
+                if b1 - b0 > max(pdur * 3 + 3600, 4 * 3600):
+                    continue
                 # If the phone record already spans the board fragment's SOC
                 # range, both describe the same drive (the board fragment is a
                 # stale duplicate, not a missing earlier leg). Summing would

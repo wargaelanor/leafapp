@@ -452,6 +452,10 @@ object ServerApi {
             .put("energy_kwh", energyWh / 1000.0)
             .put("soc_start", socStart ?: -1)
             .put("soc_end", socEnd ?: -1)
+        // The server multiplies legacy phone uploads by 1000 (an old build sent
+        // watts in the kWh field). This build sends true kWh, so mark the body:
+        // put_session only applies the legacy fix when "energy_units" is absent.
+        body.put("energy_units", "wh_normalized")
         if (Settings.serverDevice > 0) body.put("device", Settings.serverDevice)
         post(context, "/api/session", body.toString()) != null
     }

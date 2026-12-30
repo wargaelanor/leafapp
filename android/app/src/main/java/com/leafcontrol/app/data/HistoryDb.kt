@@ -30,7 +30,7 @@ data class Charge(
     val reason: String,
 )
 
-private const val DB_VERSION = 6
+private const val DB_VERSION = 7
 
 // A phone-recorded session and the board's own record of the same session
 // start within a minute of each other; these windows are deliberately loose.
@@ -145,6 +145,20 @@ object HistoryDb {
                         arrayOf(ps.toString(), pe.toString()),
                     ) }
                 }
+            }
+            if (oldVersion < 7) {
+                // The recorder integrated kilowatts over hours but stored the
+                // result in the watt-hour fields: every phone-recorded session
+                // understates energy by 1000x. Scale the phone rows once;
+                // server/board rows already hold real watt-hours.
+                db.execSQL(
+                    "UPDATE trips SET energy_wh=energy_wh*1000, wh_day=wh_day*1000, " +
+                        "wh_night=wh_night*1000 WHERE source='phone'"
+                )
+                db.execSQL(
+                    "UPDATE charges SET energy_wh=energy_wh*1000, wh_day=wh_day*1000, " +
+                        "wh_night=wh_night*1000 WHERE source='phone'"
+                )
             }
             // Future schema changes: ALTER TABLE ... ADD COLUMN here.
         }

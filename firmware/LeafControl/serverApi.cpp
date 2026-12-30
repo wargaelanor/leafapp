@@ -932,7 +932,7 @@ static String stateJson() {
            (double)evData.odometerKm,
            cabinTemp, evData.ambientTemp,
            evData.batteryTemp, packV, packKw, 0.0,
-           isHvacOn ? 1 : 0, (unsigned)hvacTimerRemainingMinutes(), (isChargingNow || tripLogIsCharging()) ? 1 : 0,
+           isHvacOn ? 1 : 0, (unsigned)hvacTimerRemainingMinutes(), tripLogChargeReport() ? 1 : 0,
            (int)lockState,
            (doorFL || doorFR || doorRL || doorRR || doorTrunk) ? 1 : 0,
             evData.soh, (double)evSpeedKph(),
@@ -1592,7 +1592,7 @@ static bool syncRequest() {
   payload.remove(payload.length() - 1);  // убираем закрывающую скобку
 
   payload += ",\"plug\":";
-  payload += (tripLogIsCharging() || isChargingNow) ? "1" : "0";
+  payload += tripLogChargeReport() ? "1" : "0";
   payload += ",\"link\":\"";
   payload += currentLinkStr();
   payload += "\",\"rssi\":";

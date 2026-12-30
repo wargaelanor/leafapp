@@ -1,4 +1,4 @@
-#include <WiFi.h>
+﻿#include <WiFi.h>
 #include <WebServer.h>
 #include <AsyncUDP.h>
 #include <ESPmDNS.h>
@@ -31,8 +31,8 @@
 #define LEAF_FIRMWARE_VERSION "FR-TCall.193"
 #define LEAF_FIRMWARE_DESCRIPTION "T-Call: server domain moved to controll.netcraze.pro"
 #else
-#define LEAF_FIRMWARE_VERSION "FR-2can.260"
-#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: server domain moved to controll.netcraze.pro"
+#define LEAF_FIRMWARE_VERSION "FR-2can.261"
+#define LEAF_FIRMWARE_DESCRIPTION "T-2CAN: trips from movement, sleep-bus close, no phantom charging"
 #endif
 
 // Доступ к версии из других модулей (serverApi.cpp).
@@ -799,7 +799,7 @@ static void manageChargeLimit() {
   // Combined detection, same as the status JSON: isChargingNow comes from
   // the CAR-CAN charger frame, which sleeps through most of a charge - the
   // EV-current session in tripLog is the one that actually sees it.
-  bool chargingNow = isChargingNow || tripLogIsCharging();
+  bool chargingNow = tripLogChargeReport();
   // New session: re-arm the check when the charge (re)starts.
   if (chargingNow && !chargeWasActive) {
     chargeLimitFired = false;
@@ -1355,7 +1355,7 @@ void handleApiStatus() {
     "\"pmax\":[%s],"
     "\"server_age\":%ld}",
     LEAF_FIRMWARE_VERSION, LEAF_FIRMWARE_DESCRIPTION, BOARD_NAME,
-    currentSOC, cabinTemp, (isChargingNow || tripLogIsCharging()) ? 1 : 0, chargerStateStr(currentChargerState),
+    currentSOC, cabinTemp, tripLogChargeReport() ? 1 : 0, chargerStateStr(currentChargerState),
     isHvacOn ? 1 : 0, (int)lockState, currentSetpoint, currentFanSpeed,
     isHeatingEnabled ? 1 : 0, isCoolingEnabled ? 1 : 0, (int)currentVentilationMode,
     evData.soh, evData.gids, evData.packVoltage, evData.packCurrent, evData.packPower,
@@ -1409,7 +1409,7 @@ void handleApiStatus() {
     getChargeLimitPct(),
     (unsigned long)evCanMitmSentCount(), (unsigned)evCanMitmArmedCount(),
     chargeLimitFired ? 1 : 0,
-    (isChargingNow || tripLogIsCharging()) ? 1 : 0,
+    tripLogChargeReport() ? 1 : 0,
     tripLogIsCharging() ? 1 : 0,
     gearTextFresh(), (double)udsData.v12, (double)udsData.i12,
     (int)udsData.plug, (int)udsData.chargeMode,
@@ -1442,7 +1442,7 @@ void handleApiStatus() {
                       "\"status_max_ms\":%lu,\"stall_max\":%u,\"mdns\":%d,"
                       "\"server_age\":%ld,\"truncated\":1}",
                       LEAF_FIRMWARE_VERSION, BOARD_NAME, currentSOC,
-                      (isChargingNow || tripLogIsCharging()) ? 1 : 0,
+                      tripLogChargeReport() ? 1 : 0,
                       isHvacOn ? 1 : 0, (int)lockState, (int)evData.vehicleOn,
                       (unsigned long)heapMin, (unsigned long)statusMaxMs,
                       (unsigned)stallMaxMs, mdnsUp ? 1 : 0,

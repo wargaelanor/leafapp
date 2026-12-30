@@ -436,7 +436,9 @@ class LeafMonitorService : Service() {
             }
             val dt = if (lastSampleMs > 0) (now - lastSampleMs) / 3_600_000.0 else 0.0
             lastSampleMs = now
-            val wh = if (dt in 0.0001..0.02) abs(s.power) * dt else 0.0
+            // s.power is kW, so kW*h would be kWh: multiply by 1000 because the
+            // energy fields of trips/charges are watt-hours everywhere else.
+            val wh = if (dt in 0.0001..0.02) abs(s.power) * dt * 1000.0 else 0.0
 
             // ---- charge ----
             if (s.charging && chargeStart == 0L) {
